@@ -56,7 +56,7 @@ priv fn is_power(key: i64) -> bool { (key >= 0 && key <= 4) || key == 6 || key =
 /// Parts, consumables and wards: when they were bought says little.
 pub const SMALL_ITEMS: str = "aegis belt_of_strength blade_of_alacrity blades_of_attack blight_stone blitz_knuckles blood_grenade boots boots_of_elves branches broadsword buckler chainmail cheese circlet clarity claymore cloak cornucopia courier crown demon_edge diadem dust eagle enchanted_mango energy_booster faerie_fire flask fluffy_hat flying_courier gauntlets gem ghost gloves headdress helm_of_iron_will hyperstone infused_raindrop javelin lifesteal magic_stick mantle mithril_hammer mystic_staff ogre_axe orb_of_frost orb_of_venom pers platemail point_booster quarterstaff quelling_blade reaver refresher_shard relic ring_of_basilius ring_of_health ring_of_protection ring_of_regen robe royale_with_cheese shadow_amulet shawl slippers smoke_of_deceit sobi_mask splintmail staff_of_wizardry stout_shield talisman_of_evasion tango tango_single tiara_of_selemene tome_of_knowledge tpscroll ultimate_orb vitality_booster void_stone voodoo_mask ward_dispenser ward_observer ward_sentry wind_lace wizard_hat"
 
-priv fn is_small(item: str) -> bool { " $SMALL_ITEMS ".contains(" $item ") }
+fn is_small(item: str) -> bool { " $SMALL_ITEMS ".contains(" $item ") }
 
 /// `black_king_bar` as `Black King Bar`.
 pub fn item_label(item: str) -> str {

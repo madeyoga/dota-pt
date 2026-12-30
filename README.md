@@ -7,7 +7,8 @@ A quiet Dota 2 overlay for training habits, written in
 So far it shows the live match clock, countdowns to the next rune and Wisdom Shrine,
 your last hits against a goal, and your own game plan for your role. It is a small
 transparent window that stays above the game, lets clicks through and never takes
-focus.
+focus. An icon next to the Windows clock opens a normal window with your match history,
+reviews and settings.
 
 ## Build it on Windows
 
@@ -48,7 +49,7 @@ Files from other apps there are left alone. Then:
 2. Set Dota's display mode to borderless window.
 3. Close Dota completely and start it again. It reads the file only at startup.
 
-The clock dims while the game is paused. Stop the app with Ctrl+C in the terminal.
+The clock dims while the game is paused. To stop the app, right-click its icon and choose Quit.
 `.\dota-pt.exe --remove-setup` removes the file from Dota again.
 
 Everything you can change is in `%APPDATA%\dota-pt`. Restart dota-pt after a change.
@@ -81,8 +82,8 @@ to show it in every role.
 ## Role, game plan and last-hit goals
 
 Dota does not tell apps which role you play. dota-pt asks for your usual role once.
-Change it with `.\dota-pt.exe --role carry`, or list a hero under `[heroes]` in
-`plan.toml` to always use one role for that hero.
+Change it on the Settings page or with `.\dota-pt.exe --role carry`, or list a hero
+under `[heroes]` in `plan.toml` to always use one role for that hero.
 
 - **Game plan:** each phase in `plan.toml` belongs to a role and shows its points for a
   few seconds when it starts. The file comes with an example for mid.
@@ -104,24 +105,29 @@ These lines show only in matches you play, not in ones you watch.
 
 Games without a match ID, such as local bot games, and custom games are not saved.
 
-## History, hero comparison and review
+## The window
 
-These open in your browser, from a small server that only your computer can reach. Keep
-the terminal window open while you use them.
+Double-click the clock icon next to the Windows clock. Windows may keep a new icon behind
+the `^` arrow; drag it out to keep it in view. Right-click the icon to go to one page, hide
+the overlay or quit. The window and the overlay are one app, and closing the window leaves
+the overlay running. `.\dota-pt.exe --window` starts with the window open.
 
-| Command | Opens |
+| Page | Shows |
 |---|---|
-| `.\dota-pt.exe --history` | Last-hit trend, results per hero and role, and item times |
-| `.\dota-pt.exe --heroes` | Your heroes compared against the picks so far |
-| `.\dota-pt.exe --review` | What to work on after each match |
-| `.\dota-pt.exe --import` | Adds past matches from OpenDota first, then opens the review |
+| History | Last-hit trend, results per hero and role, and item times |
+| Review | What to work on after each match |
+| Heroes | Your heroes compared against the picks so far |
+| Settings | What Dota sends, your role, imports and your files |
+
+The older browser version of the pages still works with `--history`, `--review` and
+`--heroes`. It will go once the window has proven itself on Windows.
 
 ### Import
 
-dota-pt saves each match while it runs. The import adds older matches and what only a
-replay knows. It asks for your Dota friend ID the first time and reads your public
-matches from [OpenDota](https://www.opendota.com). It needs **Expose Public Match Data**
-turned on in Dota's options.
+dota-pt saves each match while it runs. The import on the Settings page adds older matches
+and what only a replay knows. It uses your Dota friend ID to read your public matches from
+[OpenDota](https://www.opendota.com), and needs **Expose Public Match Data** turned on in
+Dota's options. It runs in the background, and so does the download of hero results.
 
 Each run lists your last 100 matches, reads up to 30 of them in detail, and asks OpenDota
 to read up to 5 recent replays it has not read yet. Run it again to add more.
@@ -169,6 +175,8 @@ finding problems. The file holds your Steam name and ID, so look at it before sh
 | `no data` | `Rejected an update: ...` | Dota is sending, but the app refused it for the reason shown |
 | No `CS` or `GPM/XPM` | `No last hits, GPM or XPM: ...` | The rest of that line says why, such as watching a match |
 | `--:--` | `Receiving updates from Dota: ...` | Connected, but no match is running |
+
+The Settings page shows the same line as the terminal.
 
 ## Notes
 

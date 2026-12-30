@@ -589,3 +589,117 @@ test "says why last hits are missing" {
     assert fields.contains("steamid, name") && !fields.contains("123")
     assert missing_stats(r#"{"provider":{},"map":{}}"#).contains("provider, map. If you have not restarted Dota")
 }
+
+priv fn hero(id: i64, name: str, label: str, tags: str, wins: i64, against: [Against]) -> Hero {
+    let list: Vec<Against> = []
+    for a in against { list.push(a) }
+    Hero { id, name: name.clone(), label: label.clone(), tags: [tags.clone()], picks: [1000], wins: [wins], lanes: [0, 50, 0], against: move list }
+}
+
+/// Each wins half of its matches in all.
+priv fn some_heroes() -> Vec<Hero> {
+    [
+        hero(1, "lina", "Lina", "Nuker", 500, [Against { hero_id: 2, games_played: 400, wins: 260 }, Against { hero_id: 3, games_played: 100, wins: 50 }, Against { hero_id: 9, games_played: 200, wins: 40 }])
+        hero(2, "zuus", "Zeus", "Nuker", 520, [Against { hero_id: 1, games_played: 400, wins: 140 }, Against { hero_id: 3, games_played: 100, wins: 60 }, Against { hero_id: 9, games_played: 100, wins: 100 }])
+        hero(3, "axe", "Axe", "Durable", 480, [Against { hero_id: 1, games_played: 100, wins: 50 }, Against { hero_id: 2, games_played: 100, wins: 40 }, Against { hero_id: 9, games_played: 20, wins: 20 }])
+    ]
+}
+
+priv fn names_of(list: [Judged]) -> Vec<str> { [j.name.clone() for j in list] }
+
+test "compares heroes with the picks so far" {
+    let heroes = some_heroes()
+    // With no picks, only the win rates count.
+    assert names_of(compare([], .Mid, 0, [], heroes, [])) == ["zuus", "lina", "axe"]
+    let zeus = Pick { name: "zuus", side: .Enemy, role: .Mid }
+    let against = compare([], .Mid, 0, [zeus], heroes, [])
+    assert names_of(against) == ["lina", "axe", "zuus"] && against[2].taken && !against[0].taken
+    assert against[0].good == ["Does well against Zeus, your lane: 65% of 400 games"] && against[0].bad.is_empty()
+    assert against[1].matchups < 0.0 && against[1].bad == ["Struggles against Zeus, your lane: 40% of 100 games"]
+    // Two teammates without a tanky hero: Axe is one.
+    let team = [Pick { name: "zuus", side: .Teammate, role: .Mid }, Pick { name: "lina", side: .Teammate, role: .Mid }]
+    assert compare(["axe"], .Mid, 0, team, heroes, [])[0].good == ["Gives the team a tanky hero, which it lacks"]
+}
+
+test "the player's own results count from 20 games" {
+    let heroes = some_heroes()
+    let records: Vec<MatchRecord> = []
+    for i in 0u64..19 { records.push(MatchRecord { id: "$i", hero: "axe", role: "mid", won: .Some(true) }) }
+    records.push(MatchRecord { id: "50", hero: "axe", role: "carry", won: .Some(true) })
+    let few = compare(["axe"], .Mid, 0, [], heroes, records)
+    assert few[0].games == 19 && few[0].chance < 0.5
+    records.push(MatchRecord { id: "51", hero: "axe", role: "mid", won: .Some(true) })
+    assert compare(["axe"], .Mid, 0, [], heroes, records)[0].chance > 0.6
+}
+
+test "lists the best and worst matchups side by side" {
+    assert matchup_rows("lina", some_heroes()) == [["Zeus", "65%", "400", "", "", "", ""]]
+    let zeus = matchup_rows("zuus", some_heroes())
+    assert zeus == [["Axe", "60%", "100", "", "Lina", "35%", "400"]] && matchup_rows("nobody", some_heroes()).is_empty()
+}
+
+test "finds a hero from a part of the name" {
+    let heroes = some_heroes()
+    assert find_heroes("ZE", heroes, 6) == [1] && find_heroes("e", heroes, 6) == [1, 2] && find_heroes("e", heroes, 1) == [1]
+    assert find_heroes(" ", heroes, 6).is_empty() && hero_label("nevermore", heroes) == "Shadow Fiend" && hero_label("lina", heroes) == "Lina"
+}
+
+test "filters matches and sums them up by hero" {
+    let patches = [Patch { name: "7.40", date: "2026-01-01T00:00:00Z" }, Patch { name: "7.41", date: "2026-03-01T00:00:00Z" }]
+    let start = std.time.parse_rfc3339("2026-03-02T10:00:00Z")?.ns / 1_000_000_000
+    let records = [
+        MatchRecord { id: "4", hero: "lina", role: "mid", start, won: .Some(true), lane: "won", deaths: .Some(4), marks: [Mark { minute: 10, last_hits: 60 }] }
+        MatchRecord { id: "3", hero: "axe", role: "offlane", start }
+        MatchRecord { id: "2", hero: "lina", role: "mid", start: start - 30 * 86400, won: .Some(false), deaths: .Some(7) }
+        MatchRecord { id: "1", hero: "lina", role: "mid" }
+    ]
+    assert pick_matches(records, Filter {}, ["axe"], patches) == [0, 1, 2, 3] && pick_matches(records, Filter { limit: 2 }, ["axe"], patches) == [0, 1] && pick_matches(records, Filter { limit: 0 }, ["axe"], patches).len() == 4
+    assert pick_matches(records, Filter { role: "mid", limit: 2 }, ["axe"], patches) == [0, 2] && pick_matches(records, Filter { mine: true }, ["axe"], patches) == [1]
+    assert pick_matches(records, Filter { patch: "7.41" }, ["axe"], patches) == [0, 1] && pick_matches(records, Filter { patch: "7.40", hero: "lina" }, ["axe"], patches) == [2]
+    // Numbers that are not known are left out of the averages.
+    assert hero_rows(records, [0, 1, 2, 3], []) == [["Lina", "Mid", "3", "50%", "60", "5.5", "1 / 0 / 0", "Not enough data"], ["Axe", "Offlane", "1", "–", "–", "–", "–", "Not enough data"]]
+    assert day_text(start, 0) == "2 Mar 2026" && day_text(start, 14 * 3600) == "3 Mar 2026" && day_text(0, 0) == "Unknown date"
+    assert grouped(1234567) == "1,234,567" && grouped(-999) == "-999" && grouped(1000) == "1,000"
+}
+
+test "saves a note once the player stops typing" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        save_record("/d/matches", MatchRecord { id: "7", hero: "lina", role: "mid", falls: [Death { at: 1300, quiet: .Some(true) }] })?
+        let d = Desk { dir: "/d", usual: .Some(.Mid) }
+        d.show(.Review)
+        assert d.error == "" && d.data.reviews.len() == 1
+        let _w = d.act(.Thought(1300, "wanted the rune"), 5)
+        d.tick(6)
+        assert load_notes("/d/notes.json").is_empty()
+        d.tick(2_000_000_000)
+        assert load_notes("/d/notes.json")[0].text == "wanted the rune"
+        // Closing saves at once and lets go of the matches.
+        let _x = d.act(.Mistake(1300, false), 0)
+        let _y = d.act(.Thought(1300, "greedy"), 0)
+        d.close()
+        let saved = load_notes("/d/notes.json")
+        assert saved.len() == 1 && saved[0].text == "greedy" && saved[0].mistake == Option<bool>.Some(false)
+        assert !d.open && d.data.records.is_empty() && d.usual == Option<Role>.Some(.Mid)
+    }
+}
+
+test "keeps the heroes of each role and at most five enemies" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        let d = Desk { dir: "/d", usual: .Some(.Mid) }
+        let heroes = some_heroes()
+        for i in 4i64..9 { heroes.push(hero(i, "h$i", "H$i", "Nuker", 500, [])) }
+        write_whole("/d/heroes.json", std.json.encode(HeroData { fetched: 1, heroes }))?
+        d.show(.Heroes)
+        for name in ["lina", "axe"] { let _w = d.act(.AddPool(name.clone()), 0) }
+        let _w = d.act(.DropPool("axe"), 0)
+        let pools = load_pools("/d/pools.json")
+        assert pools.len() == 1 && pools[0].role == "mid" && pools[0].heroes == ["lina"]
+        assert d.judged.map { j => j.name.clone() } == ["lina"]
+        for name in ["zuus", "axe", "h4", "h5", "h6", "h7"] { let _x = d.act(.AddHero(name.clone()), 0) }
+        assert d.draft.len() == 5
+        // A hero that is added again changes sides.
+        let _y = d.act(.AddTo(.Banned), 0)
+        let _z = d.act(.AddHero("zuus"), 0)
+        assert d.draft.len() == 5 && d.draft[4].side == Side.Banned
+    }
+}

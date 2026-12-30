@@ -1,0 +1,395 @@
+/// What the app window holds and how it changes. `window.blood` draws it. It reads the matches
+/// when the window opens and drops them when it closes.
+namespace dota_pt
+
+@derive(Copy, Eq, Show)
+pub enum Page { History, Review, Heroes, Settings }
+
+pub const PAGES: [Page; 4] = [.History, .Review, .Heroes, .Settings]
+
+pub fn Page.label(p: Page) -> str { match p { .History => "History", .Review => "Review", .Heroes => "Heroes", .Settings => "Settings" } }
+
+/// The lists that drop down. Only one is open at a time.
+@derive(Copy, Eq)
+pub enum Menu { Limit, Role, Hero, Patch, Minute, Match, MyRole, Rank, Versus, PickRole(u64) }
+
+/// What the player did in the window.
+pub enum Act {
+    Show(Page)
+    Toggle(Menu)
+    Choose(Menu, u64)
+    CloseMenu
+    Mistake(i64, bool)
+    Thought(i64, str)
+    AddTo(Side)
+    TypeHero(str)
+    AddHero(str)
+    DropPick(str)
+    ClearPicks
+    AllHeroes(bool)
+    TypePool(str)
+    AddPool(str)
+    DropPool(str)
+    MostPlayed
+    TypeFriend(str)
+    Start(Job)
+    ToggleOverlay
+    UseRole(Role)
+    OpenFolder
+}
+
+/// What the window asks of the rest of the app.
+@derive(Copy)
+pub enum Wish { Nothing, Start(Job), ToggleOverlay, UseRole(Role), OpenFolder }
+
+const LIMITS: [u64; 4] = [10, 30, 100, 0]
+const MINUTES: [i64; 4] = [5, 10, 15, 20]
+pub const RANK_NAMES: [str; 8] = ["All ranks", "Herald", "Guardian", "Crusader", "Archon", "Legend", "Ancient", "Divine and Immortal"]
+/// The most points the graph shows.
+const POINTS: u64 = 200
+/// How long the player has to stop typing before a note is saved.
+const TYPING_NS: u64 = 1_000_000_000
+
+pub struct Desk {
+    open: bool = false
+    page: Page = .History
+    menu: Option<Menu> = .None
+    /// Goes up with every change, so that unchanged parts are not drawn again.
+    rev: u64 = 0
+    dir: str
+    /// The usual role, for the filters and the comparison.
+    usual: Option<Role> = .None
+    data: PageData = no_data()
+    /// Why the files could not be read, or empty.
+    error: str = ""
+    /// Whether hero results are missing or old.
+    heroes_due: bool = false
+    /// The date of each match.
+    days: Vec<str> = []
+
+    filter: Filter = Filter {}
+    minute: i64 = 10
+    hero_names: Vec<str> = []
+    patch_names: Vec<str> = []
+    picked: Vec<u64> = []
+    /// Last hits at `minute` and a description, oldest first.
+    points: Vec<(i64, str)> = []
+    by_hero: Vec<Vec<str>> = []
+    by_match: Vec<Vec<str>> = []
+
+    /// The review shown, as a position in `data.reviews`.
+    review: u64 = 0
+    lines: Vec<str> = []
+    choices: Vec<Vec<str>> = []
+    /// When a note was last typed in and is not saved yet.
+    typed_at: Option<u64> = .None
+
+    role: Role = .Mid
+    rank: u64 = 0
+    all_heroes: bool = false
+    side: Side = .Enemy
+    draft: Vec<Pick> = []
+    hero_typed: str = ""
+    pool_typed: str = ""
+    judged: Vec<Judged> = []
+    versus: str = ""
+    matchups: Vec<Vec<str>> = []
+
+    friend_typed: str = ""
+    accounts: Vec<i64> = []
+    overlay: bool = true
+    /// What Dota last sent, and what the job last said.
+    dota_line: str = ""
+    job_line: str = ""
+    job: Job = .Import
+    busy: bool = false
+}
+
+fn no_data() -> PageData {
+    PageData { records: [], patches: [], mine: [], role: "", small: "", heroes: HeroData {}, pools: [], reviews: [], notes: [], hidden: [] }
+}
+
+/// Opens the window, or changes the page of the open one.
+pub fn Desk.show(mut d: Desk, page: Page) needs { std.sys.Clock, std.sys.Fs } {
+    d.page = page
+    d.menu = .None
+    if !d.open {
+        d.open = true
+        if d.usual is .Some(r) { d.role = r }
+        d.load()
+        // Last hits only compare well within one role.
+        if d.usual is .Some(r) && d.data.records.find_index({ m => m.role == r.key() }) is .Some(_) { d.filter.role = r.key() }
+        d.rank = std.num.min(std.num.max(d.data.heroes.rank, 0), 7).to_u64()
+        if d.pool().len() > 0 { d.versus = d.pool()[0].clone() } else if d.data.heroes.heroes.len() > 0 { d.versus = d.data.heroes.heroes[0].name.clone() }
+    }
+    d.build()
+}
+
+/// Closes the window and lets go of everything it read.
+pub fn Desk.close(mut d: Desk) needs { std.sys.Fs } {
+    d.save_notes()
+    d = Desk { dir: d.dir.clone(), usual: d.usual, friend_typed: d.friend_typed.clone(), accounts: d.accounts.clone(), overlay: d.overlay, dota_line: d.dota_line.clone(), job_line: d.job_line.clone(), job: d.job, busy: d.busy, rev: d.rev + 1 }
+}
+
+/// Reads the files again, such as after an import.
+pub fn Desk.load(mut d: Desk) needs { std.sys.Clock, std.sys.Fs } {
+    d.save_notes()
+    d.error = ""
+    let role = if d.usual is .Some(r) { r.key() } else { "" }
+    try { d.data = page_data(Files { dir: d.dir.clone(), role })? } catch {
+        BadSettings { why } => { d.error = why.clone() }
+        std.sys.IoError { path, kind } => { d.error = "$kind: $path" }
+    }
+    d.data.heroes.heroes.sort_by { a, b => a.label.cmp(b.label) }
+    d.heroes_due = !d.data.heroes.is_fresh(std.sys.Clock.wall().ns / 1_000_000_000)
+    let days: Vec<str> = []
+    for r in d.data.records {
+        let offset: Option<i64> = try std.sys.Clock.zone_offset(std.time.Timestamp { ns: r.start * 1_000_000_000 })
+        days.push(day_text(r.start, offset ?? 0))
+    }
+    d.days = move days
+    d.review = 0
+}
+
+/// The heroes the player picks from in the role shown.
+pub fn Desk.pool(d: Desk) -> Vec<str> {
+    for p in d.data.pools { if p.role == d.role.key() { return p.heroes.clone() } }
+    []
+}
+
+pub fn Desk.name(d: Desk, hero: str) -> str { hero_label(hero, d.data.heroes.heroes) }
+
+/// Works out what the page shows.
+pub fn Desk.build(mut d: Desk) {
+    d.rev = d.rev + 1
+    match d.page {
+        .History => d.build_history()
+        .Review => {
+            d.lines = patterns(d.data.records, d.data.reviews, d.data.hidden)
+            d.choices = choice_rows(d.data.records, d.data.reviews)
+        }
+        .Heroes => {
+            let pool = if d.all_heroes { Vec.new<str>() } else { d.pool() }
+            d.judged = compare(pool, d.role, d.rank, d.draft, d.data.heroes.heroes, d.data.records)
+            d.matchups = matchup_rows(d.versus, d.data.heroes.heroes)
+        }
+        .Settings => {}
+    }
+}
+
+priv fn Desk.build_history(mut d: Desk) {
+    let (names, patches): (Vec<str>, Vec<str>) = ([], [])
+    for r in d.data.records {
+        let shown = d.filter.role.is_empty() || r.role == d.filter.role
+        if shown && !r.hero.is_empty() && !names.contains(r.hero) { names.push(r.hero.clone()) }
+        let patch = patch_at(r.start, d.data.patches)
+        if !patch.is_empty() && !patches.contains(patch) { patches.push(patch) }
+    }
+    let heroes = d.data.heroes.heroes.clone()
+    names.sort_by { a, b => hero_label(a, heroes).cmp(hero_label(b, heroes)) }
+    // A hero without matches in the chosen role would show an empty page.
+    if !names.contains(d.filter.hero) { d.filter.hero = "" }
+    d.hero_names = move names
+    d.patch_names = move patches
+    d.picked = pick_matches(d.data.records, d.filter, d.data.mine, d.data.patches)
+    d.by_hero = hero_rows(d.data.records, d.picked, heroes)
+    d.by_match = match_rows(d.data.records, d.picked, heroes, d.days)
+    let points: Vec<(i64, str)> = []
+    for i in d.picked {
+        let r = d.data.records[i].clone()
+        if points.len() == POINTS { break }
+        if r.last_hits_at(d.minute) is .Some(n) { points.push((n, "${hero_label(r.hero, heroes)}, ${role_text(r.role)}, ${d.days[i]}")) }
+    }
+    points.reverse()
+    d.points = move points
+}
+
+/// The match the review is about.
+pub fn Desk.reviewed(d: Desk) -> Option<MatchRecord> {
+    if d.review >= d.data.reviews.len() { return .None }
+    let id = d.data.reviews[d.review].id.clone()
+    let at = d.data.records.find_index { r => r.id == id }
+    if at is .Some(i) { .Some(d.data.records[i].clone()) } else { .None }
+}
+
+/// The texts of a list, in the order of `Act.Choose`.
+pub fn Desk.options(d: Desk, menu: Menu) -> Vec<str> {
+    match menu {
+        .Limit => ["Last 10", "Last 30", "Last 100", "All"]
+        .Role => {
+            let out: Vec<str> = ["All roles"]
+            for r in ROLES { out.push(r.label()) }
+            out
+        }
+        .MyRole | .PickRole(_) => [r.label() for r in ROLES]
+        .Hero => {
+            let out: Vec<str> = ["All heroes", "My heroes"]
+            for h in d.hero_names { out.push(d.name(h)) }
+            out
+        }
+        .Patch => {
+            let out: Vec<str> = ["All patches"]
+            for p in d.patch_names { out.push(p.clone()) }
+            out
+        }
+        .Minute => ["$m:00" for m in MINUTES]
+        .Match => {
+            let out: Vec<str> = []
+            for r in d.data.reviews {
+                let .Some(i) = d.data.records.find_index { m => m.id == r.id } else { continue }
+                let m = d.data.records[i].clone()
+                out.push("${d.days[i]}, ${d.name(m.hero)}, ${role_text(m.role)}${if m.won is .Some(w) { if w { ", won" } else { ", lost" } } else { "" }}")
+            }
+            out
+        }
+        .Rank => [r.clone() for r in RANK_NAMES]
+        .Versus => d.data.heroes.heroes.map { h => h.label.clone() }
+    }
+}
+
+/// The position of the choice made in a list.
+pub fn Desk.chosen(d: Desk, menu: Menu) -> u64 {
+    match menu {
+        .Limit => match d.filter.limit { 10 => 0, 30 => 1, 100 => 2, _ => 3 }
+        .Role => if parse_role(d.filter.role) is .Some(r) { role_at(r) + 1 } else { 0 }
+        .Hero => if d.filter.mine { 1 } else if d.filter.hero.is_empty() { 0 } else { (d.hero_names.find_index { h => h == d.filter.hero } ?? 0) + 2 }
+        .Patch => if d.filter.patch.is_empty() { 0 } else { (d.patch_names.find_index { p => p == d.filter.patch } ?? 0) + 1 }
+        .Minute => (d.minute / 5 - 1).to_u64()
+        .Match => d.review
+        .MyRole => role_at(d.role)
+        .Rank => d.rank
+        .Versus => d.data.heroes.heroes.find_index { h => h.name == d.versus } ?? 0
+        .PickRole(i) => if i < d.draft.len() { role_at(d.draft[i].role) } else { 0 }
+    }
+}
+
+fn role_at(r: Role) -> u64 {
+    for i in 0..ROLES.len() { if ROLES[i] == r { return i } }
+    0
+}
+
+priv fn Desk.choose(mut d: Desk, menu: Menu, at: u64) {
+    if at >= d.options(menu).len() { return }
+    match menu {
+        .Limit => d.filter.limit = LIMITS[at]
+        .Role => d.filter.role = if at == 0 { "" } else { ROLES[at - 1].key() }
+        .Hero => {
+            d.filter.mine = at == 1
+            d.filter.hero = if at < 2 { "" } else { d.hero_names[at - 2].clone() }
+        }
+        .Patch => d.filter.patch = if at == 0 { "" } else { d.patch_names[at - 1].clone() }
+        .Minute => d.minute = MINUTES[at]
+        .Match => d.review = at
+        .MyRole => {
+            d.role = ROLES[at]
+            if d.pool().len() > 0 { d.versus = d.pool()[0].clone() }
+        }
+        .Rank => d.rank = at
+        .Versus => d.versus = d.data.heroes.heroes[at].name.clone()
+        .PickRole(i) => if i < d.draft.len() { d.draft[i].role = ROLES[at] }
+    }
+}
+
+/// Adds a hero to the draft, moving it when it was on another side. Five enemies and four
+/// teammates at most.
+priv fn Desk.add_pick(mut d: Desk, name: str) {
+    let .Some(at) = d.data.heroes.heroes.find_index { h => h.name == name } else { return }
+    let rest: Vec<Pick> = []
+    let same: u64 = 0
+    for p in d.draft {
+        if p.name == name { continue }
+        if p.side == d.side { same = same + 1 }
+        rest.push(p.clone())
+    }
+    let most: u64 = match d.side { .Enemy => 5, .Teammate => 4, .Banned => 20 }
+    if same < most { rest.push(Pick { name: name.clone(), side: d.side, role: likely_role(d.data.heroes.heroes[at]) }) }
+    d.draft = move rest
+    d.hero_typed = ""
+}
+
+priv fn Desk.set_pool(mut d: Desk, move heroes: Vec<str>) needs { std.sys.Fs } {
+    let key = d.role.key()
+    if d.data.pools.find_index({ p => p.role == key }) is .Some(i) { d.data.pools[i].heroes = move heroes } else { d.data.pools.push(Pool { role: key, heroes: move heroes }) }
+    let saved: Option<()> = try write_whole(std.path.join(d.dir, "pools.json"), std.json.encode(d.data.pools))
+    d.error = if saved is .None { "Could not save your heroes in ${d.dir}" } else { "" }
+    d.pool_typed = ""
+}
+
+/// The note about a death in the match shown.
+pub fn Desk.note(d: Desk, at: i64) -> Option<Note> {
+    if d.review >= d.data.reviews.len() { return .None }
+    let id = d.data.reviews[d.review].id.clone()
+    let found = d.data.notes.find_index { n => n.id == id && n.at == at }
+    if found is .Some(i) { .Some(d.data.notes[i].clone()) } else { .None }
+}
+
+priv fn Desk.edit_note(mut d: Desk, at: i64, text: Option<str>, mistake: Option<bool>) {
+    if d.review >= d.data.reviews.len() { return }
+    let id = d.data.reviews[d.review].id.clone()
+    let i = d.data.notes.find_index { n => n.id == id && n.at == at } ?? d.data.notes.len()
+    if i == d.data.notes.len() { d.data.notes.push(Note { id, at }) }
+    if text is .Some(t) { d.data.notes[i].text = t.clone() }
+    if mistake is .Some(_) { d.data.notes[i].mistake = mistake }
+}
+
+/// Saves notes that were typed and not saved yet.
+pub fn Desk.save_notes(mut d: Desk) needs { std.sys.Fs } {
+    if d.typed_at is .None { return }
+    d.typed_at = .None
+    let saved: Option<()> = try write_whole(std.path.join(d.dir, "notes.json"), std.json.encode(d.data.notes))
+    if saved is .None { d.error = "Could not save your notes in ${d.dir}" }
+}
+
+/// Saves notes once the player stops typing.
+pub fn Desk.tick(mut d: Desk, now: u64) needs { std.sys.Fs } {
+    if d.typed_at is .Some(at) && now >= at + TYPING_NS { d.save_notes() }
+}
+
+pub fn Desk.act(mut d: Desk, a: Act, now: u64) -> Wish needs { std.sys.Fs } {
+    let wish = Wish.Nothing
+    // Typing in a note only changes the note, so nothing else needs working out again.
+    let light = false
+    match a {
+        .Show(page) => { d.save_notes(); d.page = page; d.menu = .None }
+        .Toggle(menu) => { d.menu = if d.menu == Option<Menu>.Some(menu) { .None } else { .Some(menu) }; light = true }
+        .Choose(menu, at) => { d.menu = .None; d.choose(menu, at) }
+        .CloseMenu => { d.menu = .None; light = true }
+        .Mistake(at, mistake) => { d.edit_note(at, .None, .Some(mistake)); d.typed_at = .Some(now); d.save_notes(); light = true }
+        .Thought(at, text) => { d.edit_note(at, .Some(text.clone()), .None); d.typed_at = .Some(now); light = true }
+        .AddTo(side) => { d.side = side; light = true }
+        .TypeHero(text) => { d.hero_typed = text.clone(); light = true }
+        .AddHero(name) => d.add_pick(name)
+        .DropPick(name) => {
+            let rest: Vec<Pick> = []
+            for p in d.draft { if p.name != name { rest.push(p.clone()) } }
+            d.draft = move rest
+        }
+        .ClearPicks => d.draft = []
+        .AllHeroes(all) => d.all_heroes = all
+        .TypePool(text) => { d.pool_typed = text.clone(); light = true }
+        .AddPool(name) => {
+            let heroes = d.pool()
+            if !name.is_empty() && !heroes.contains(name) { heroes.push(name.clone()) }
+            d.set_pool(move heroes)
+        }
+        .DropPool(name) => {
+            let heroes: Vec<str> = []
+            for h in d.pool() { if h != name { heroes.push(h.clone()) } }
+            d.set_pool(move heroes)
+        }
+        .MostPlayed => d.set_pool(most_played(d.data.records, d.role, d.data.heroes.heroes))
+        .TypeFriend(text) => { d.friend_typed = text.clone(); light = true }
+        .Start(job) => wish = .Start(job)
+        .ToggleOverlay => wish = .ToggleOverlay
+        .UseRole(role) => wish = .UseRole(role)
+        .OpenFolder => wish = .OpenFolder
+    }
+    if light { d.rev = d.rev + 1 } else { d.build() }
+    wish
+}
+
+/// The friend ID in the field, or 0.
+pub fn Desk.friend_id(d: Desk) -> i64 {
+    let id = std.num.parse_i64(d.friend_typed.trim()) catch { std.Malformed { .. } | std.Overflow { .. } => 0 }
+    std.num.max(id, 0)
+}

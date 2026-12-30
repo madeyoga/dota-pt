@@ -14,11 +14,13 @@ pub struct Feed {
     alive: bool = false
     /// When the last raw update was recorded.
     raw_at: u64 = 0
+    /// The role the player usually plays.
+    usual: Option<Role> = .None
 }
 
 /// Where to save matches, and what decides their role.
 /// `recording` is a file for raw updates, or empty.
-pub struct Saver { dir: str, plan: Plan, usual: Option<Role>, recording: str = "" }
+pub struct Saver { dir: str, plan: Plan, recording: str = "" }
 
 /// Answers Dota's updates, ignoring any that lack the token, and prints what arrives.
 pub layer Gsi(move feed: std.sync.Shared<std.sync.Mutex<Feed>>, move token: str, move saver: Saver): http.App needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
@@ -49,7 +51,7 @@ pub layer Gsi(move feed: std.sync.Shared<std.sync.Mutex<Feed>>, move token: str,
         let game_state = if update.map is .Some(m) { m.game_state.clone() } else { "in the menus" }
         if !saver.recording.is_empty() { record_raw(feed, saver.recording, body.replace(token, "hidden"), now) }
         save_match(feed, saver, update, body)
-        report(feed, "Receiving updates from Dota: $game_state${missing_stats(body)}")
+        report(feed, "Receiving updates from Dota: ${state_words(game_state)}${missing_stats(body)}")
         http.Response.empty(200)
     }
 }
@@ -58,10 +60,10 @@ pub layer Gsi(move feed: std.sync.Shared<std.sync.Mutex<Feed>>, move token: str,
 priv fn save_match(feed: std.sync.Shared<std.sync.Mutex<Feed>>, saver: Saver, u: Update, body: str) needs { std.sys.Fs, std.sys.Stdio } {
     if !worth_saving(u) { return }
     let .Some(m) = u.map else { return }
-    let (record, last_clock) = std.sync.Shared.with_mutex(feed, { f => (f.record.clone(), f.last_clock) })
+    let (record, last_clock, usual) = std.sync.Shared.with_mutex(feed, { f => (f.record.clone(), f.last_clock, f.usual) })
     if record.id != m.matchid {
         let hero = u.hero_name()
-        let role = saver.plan.role_for(hero, saver.usual)
+        let role = saver.plan.role_for(hero, usual)
         let start = if u.provider is .Some(p) && p.timestamp > 0 { p.timestamp - m.clock_time } else { 0 }
         let fresh = MatchRecord { id: m.matchid.clone(), hero, role: if role is .Some(r) { r.key() } else { "" }, start }
         record = open_record(saver.dir, move fresh)
@@ -123,6 +125,9 @@ priv fn names(object: std.json.Cursor) -> str fails { std.json.Bad } {
     while rest.next_field()? is .Some(f) { found.push(f.key_str()?) }
     if found.is_empty() { "none" } else { std.text.join(found, ", ") }
 }
+
+/// `hero selection` for `DOTA_GAMERULES_STATE_HERO_SELECTION`.
+pub fn state_words(state: str) -> str { std.text.ascii_lower_str(state.replace("DOTA_GAMERULES_STATE_", "").replace("_", " ")) }
 
 /// Prints `line` unless it was the last one: updates arrive many times a second.
 priv fn report(feed: std.sync.Shared<std.sync.Mutex<Feed>>, line: str) needs { std.sys.Stdio } {

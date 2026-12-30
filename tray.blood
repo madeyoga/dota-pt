@@ -1,0 +1,26 @@
+/// The icon next to the Windows clock. `tray.c` draws it and runs its menu.
+namespace dota_pt
+
+pub shareable extern service TraySys {
+    fn open() -> i32 = "dota_pt_tray_open"
+    fn poll() -> i32 = "dota_pt_tray_poll"
+    fn overlay(shown: i32) = "dota_pt_tray_overlay"
+    fn tip(text: [u8]) = "dota_pt_tray_tip"
+    fn close() = "dota_pt_tray_close"
+}
+
+@derive(Copy, Eq, Show)
+pub enum Choice { Open(Page), ToggleOverlay, Quit }
+
+/// What the player chose in the tray since the last call. The numbers are the ones in `tray.c`.
+pub fn tray_choice() -> Option<Choice> needs { TraySys } {
+    match TraySys.poll() {
+        1 => .Some(.Open(.History))
+        2 => .Some(.Open(.Review))
+        3 => .Some(.Open(.Heroes))
+        4 => .Some(.Open(.Settings))
+        5 => .Some(.ToggleOverlay)
+        6 => .Some(.Quit)
+        _ => .None
+    }
+}

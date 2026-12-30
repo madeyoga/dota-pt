@@ -224,11 +224,21 @@ pub fn DamageTypes.split(t: DamageTypes, received: Option<std.json.Value>) -> Da
     out
 }
 
-/// Reads a page with the `curl` that comes with Windows 10 and 11.
-fn fetch(path: str) -> str needs { std.sys.Env, std.sys.Process } fails { ImportFailed } { curl(path, "GET")? }
+/// Requests to OpenDota.
+pub shareable service Web { fn send(path: str, method: str) -> str fails { ImportFailed } }
 
-priv fn curl(path: str, method: str) -> str needs { std.sys.Env, std.sys.Process } fails { ImportFailed } {
-    let program = if std.os.target() is .Windows { "${std.sys.Env.var("SystemRoot") ?? "C:\\Windows"}\\System32\\curl.exe" } else { "curl" }
+fn fetch(path: str) -> str needs { Web } fails { ImportFailed } { Web.send(path, "GET")? }
+
+/// Where the `curl` that comes with Windows 10 and 11 is.
+pub fn curl_program() -> str needs { std.sys.Env } {
+    if std.os.target() is .Windows { "${std.sys.Env.var("SystemRoot") ?? "C:\\Windows"}\\System32\\curl.exe" } else { "curl" }
+}
+
+pub layer Curl(program: str): Web needs { std.sys.Process } {
+    fn send(path: str, method: str) -> str fails { ImportFailed } { curl(program, path, method)? }
+}
+
+priv fn curl(program: str, path: str, method: str) -> str needs { std.sys.Process } fails { ImportFailed } {
     let cmd = std.sys.command(program)
     for a in ["--silent", "--show-error", "--fail", "--proto", "=https", "--max-time", "60", "--request", method.clone(), "$API/$path"] { std.sys.arg(mut cmd, a) }
     let done = std.sys.Process.run(cmd) catch {
@@ -243,7 +253,7 @@ fn pace() needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.millis(1100)) }
 
 fn unreadable(what: str) -> ImportFailed { ImportFailed { why: "OpenDota's $what could not be read" } }
 
-priv fn damage_types() -> DamageTypes needs { std.sys.Env, std.sys.Process } fails { ImportFailed } {
+priv fn damage_types() -> DamageTypes needs { Web } fails { ImportFailed } {
     let ability_text = fetch("constants/abilities")?
     let abilities = std.json.decode<std.json.Value>(ability_text) catch { std.json.Bad { .. } => fail unreadable("ability list") }
     let item_text = fetch("constants/items")?
@@ -252,7 +262,7 @@ priv fn damage_types() -> DamageTypes needs { std.sys.Env, std.sys.Process } fai
 }
 
 /// Brings the player's matches into `dir`. Can be run again to add more.
-pub fn import_matches(friend_id: i64, dir: str, patches: str) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { ImportFailed, std.sys.IoError } {
+pub fn import_matches(friend_id: i64, dir: str, patches: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, Web } fails { ImportFailed, std.sys.IoError } {
     say("Reading your last $LISTED matches from OpenDota...")
     let hero_text = fetch("heroes")?
     let heroes = std.json.decode<Vec<HeroName>>(hero_text) catch { std.json.Bad { .. } => fail unreadable("hero list") }
@@ -289,7 +299,7 @@ pub fn import_matches(friend_id: i64, dir: str, patches: str) needs { std.sys.Cl
         } else if m.lane_role is .None && r.facts is .None && today - m.start_time < REPLAY_AGE && requested < REQUESTED {
             pace()
             // Some replays cannot be read, which should not stop the rest.
-            let asked: Option<str> = try curl("request/${m.match_id}", "POST")
+            let asked: Option<str> = try Web.send("request/${m.match_id}", "POST")
             if asked is .Some(_) { requested = requested + 1 }
         }
         save_record(dir, r)?

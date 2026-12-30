@@ -91,7 +91,7 @@ pub fn parse_heroes(stats: str, lanes: [str]) -> Vec<Hero> fails { std.json.Bad 
 
 /// Downloads everything, one hero at a time. The file is saved as it grows, so an interrupted
 /// download continues where it stopped.
-pub fn update_heroes(path: str, friend_id: i64) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { ImportFailed, std.sys.IoError } {
+pub fn update_heroes(path: str, friend_id: i64) needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, Web } fails { ImportFailed, std.sys.IoError } {
     let now = std.sys.Clock.wall().ns / 1_000_000_000
     let data = load_heroes(path)
     if data.heroes.is_empty() || now - data.fetched >= REFRESH_AFTER {

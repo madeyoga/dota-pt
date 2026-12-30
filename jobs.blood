@@ -1,0 +1,76 @@
+/// Downloads that run in the background while the window stays usable.
+namespace dota_pt
+
+@derive(Copy, Eq, Show)
+pub enum Job { Import, Heroes }
+
+pub struct Jobs {
+    /// Asked for but not started.
+    want: Option<Job> = .None
+    /// The friend ID to use.
+    friend_id: i64 = 0
+    busy: bool = false
+    /// The one that runs or ran last.
+    job: Job = .Import
+    /// The last line about the job, for the window.
+    line: str = ""
+    /// Goes up when a job ends, so that the window reads the files again.
+    ended: u64 = 0
+    /// The app is closing: start nothing new and make no more requests.
+    stop: bool = false
+}
+
+/// Shows what a job prints in the window instead of the terminal.
+priv layer JobLines(move jobs: std.sync.Shared<std.sync.Mutex<Jobs>>): std.sys.Stdio {
+    fn read_in(mut _into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } { 0 }
+    fn write_out(_b: [u8]) fails { std.sys.IoError } {}
+    fn write_err_bytes(_b: [u8]) fails { std.sys.IoError } {}
+    fn eprintln(s: str) { std.sync.Shared.with_mutex(jobs, { mut j => j.line = s.trim().clone() }) }
+    fn is_tty(_fd: i32) -> bool { false }
+}
+
+/// Makes every request fail once the app is closing, so that quitting waits for one at most.
+priv layer UntilStop(move jobs: std.sync.Shared<std.sync.Mutex<Jobs>>): Web needs { Web } {
+    fn send(path: str, method: str) -> str fails { ImportFailed } {
+        if std.sync.Shared.with_mutex(jobs, { j => j.stop }) { fail ImportFailed { why: "dota-pt is closing" } }
+        Web.send(path, method)?
+    }
+}
+
+/// Runs jobs one at a time until the app closes.
+pub fn run_jobs(jobs: std.sync.Shared<std.sync.Mutex<Jobs>>, dir: str) needs { std.sys.Clock, std.sys.Fs, Web } {
+    loop {
+        let (stop, next, friend_id) = std.sync.Shared.with_mutex(jobs, { mut j =>
+            let next = j.want
+            j.want = .None
+            if next is .Some(job) { j.busy = true; j.job = job; j.line = "Starting..." }
+            (j.stop, next, j.friend_id)
+        })
+        if stop { return }
+        let .Some(job) = next else {
+            std.sys.Clock.sleep(std.time.millis(100))
+            continue
+        }
+        let failed: Option<str> = try {
+            provide { JobLines(jobs.share()), UntilStop(jobs.share()) } {
+                match job {
+                    .Import => import_matches(friend_id, std.path.join(dir, "matches"), std.path.join(dir, "patches.json"))?
+                    .Heroes => {
+                        std.sys.Stdio.eprintln("Downloading hero results. This takes about 4 minutes.")
+                        update_heroes(std.path.join(dir, "heroes.json"), friend_id)?
+                        std.sys.Stdio.eprintln("Hero results are up to date.")
+                    }
+                }
+            }
+            Option<str>.None
+        } catch {
+            ImportFailed { why } => .Some("Stopped: $why.")
+            std.sys.IoError { path, kind } => .Some("Stopped: $kind: $path")
+        }
+        std.sync.Shared.with_mutex(jobs, { mut j =>
+            if failed is .Some(line) { j.line = line.clone() }
+            j.busy = false
+            j.ended = j.ended + 1
+        })
+    }
+}

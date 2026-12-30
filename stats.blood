@@ -1,0 +1,417 @@
+/// The numbers in the app window, worked out from the saved matches and the hero data.
+namespace dota_pt
+
+/// Heroes whose name in Dota's files is not the one players know, for when there is no hero data.
+const NAMES: str = "antimage=Anti-Mage,nevermore=Shadow Fiend,vengefulspirit=Vengeful Spirit,windrunner=Windranger,zuus=Zeus,necrolyte=Necrophos,queenofpain=Queen of Pain,skeleton_king=Wraith King,rattletrap=Clockwerk,furion=Nature's Prophet,life_stealer=Lifestealer,doom_bringer=Doom,obsidian_destroyer=Outworld Destroyer,treant=Treant Protector,wisp=Io,centaur=Centaur Warrunner,magnataur=Magnus,shredder=Timbersaw,abyssal_underlord=Underlord,bex=Bex & Bogg"
+
+pub fn hero_label(name: str, heroes: [Hero]) -> str {
+    if name.is_empty() { return "Unknown" }
+    for h in heroes { if h.name == name && !h.label.is_empty() { return h.label.clone() } }
+    for entry in NAMES.split(",") {
+        let pair = std.text.split_once(entry, "=") catch { std.NotFound { .. } => continue }
+        if pair.before == name { return pair.after.clone() }
+    }
+    item_label(name)
+}
+
+pub fn Role.label(r: Role) -> str {
+    match r {
+        .Carry => "Carry"
+        .Mid => "Mid"
+        .Offlane => "Offlane"
+        .SoftSupport => "Soft support"
+        .HardSupport => "Hard support"
+    }
+}
+
+fn role_text(key: str) -> str { if parse_role(key) is .Some(r) { r.label() } else { "Unknown" } }
+
+/// `4 Dec 2026` in a time zone `offset` seconds ahead of UTC.
+pub fn day_text(start: i64, offset: i64) -> str {
+    if start <= 0 { return "Unknown date" }
+    let d = std.time.civil_from_days((start + offset) / 86400)
+    let months: [str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+    "${d.day.to_u64()} ${months[d.month.to_u64() - 1]} ${d.year}"
+}
+
+/// `12345` as `12,345`.
+pub fn grouped(n: i64) -> str {
+    let digits = "${if n < 0 { -n } else { n }}"
+    let out = if n < 0 { "-" } else { "" }
+    for i in 0..digits.len() {
+        if i > 0 && (digits.len() - i) % 3 == 0 { out.push(",") }
+        out.push(digits[i..i + 1])
+    }
+    out
+}
+
+/// The patch a match was played on, or empty when not known.
+pub fn patch_at(start: i64, patches: [Patch]) -> str {
+    let (name, from) = ("", 0i64)
+    if start == 0 { return name }
+    for p in patches {
+        let at = std.time.parse_rfc3339(p.date) catch { std.Malformed { .. } => continue }
+        let began = at.ns / 1_000_000_000
+        if began <= start && began > from { name = p.name.clone(); from = began }
+    }
+    name
+}
+
+/// Which matches to show. Empty text means any, and `limit` 0 means all.
+pub struct Filter { limit: u64 = 30, role: str = "", hero: str = "", patch: str = "", mine: bool = false }
+
+/// The positions of the matches that fit, newest first.
+pub fn pick_matches(records: [MatchRecord], f: Filter, mine: [str], patches: [Patch]) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..records.len() {
+        let r = records[i].clone()
+        if !f.role.is_empty() && r.role != f.role { continue }
+        if !f.hero.is_empty() && r.hero != f.hero { continue }
+        if f.mine && !has(mine, r.hero) { continue }
+        if !f.patch.is_empty() && patch_at(r.start, patches) != f.patch { continue }
+        out.push(i)
+        if out.len() == f.limit { break }
+    }
+    out
+}
+
+fn has(list: [str], name: str) -> bool {
+    for x in list { if x == name { return true } }
+    false
+}
+
+pub fn MatchRecord.last_hits_at(r: MatchRecord, minute: i64) -> Option<i64> {
+    for m in r.marks { if m.minute == minute { return .Some(m.last_hits) } }
+    .None
+}
+
+fn or_dash(n: Option<i64>) -> str { if n is .Some(x) { "$x" } else { "–" } }
+
+/// The average with `decimals` digits, or a dash without numbers.
+fn average(total: i64, count: i64, decimals: u64) -> str {
+    if count == 0 { "–" } else { std.text.fmt_f64_fixed(total.to_f64() / count.to_f64(), decimals) }
+}
+
+fn rounded(total: i64, count: i64) -> i64 { std.f64.round(total.to_f64() / count.to_f64()).to_i64() }
+
+fn percent(part: f64) -> str { "${std.f64.round(part * 100.0).to_i64()}%" }
+
+/// Below this many games, a win rate says little.
+const ENOUGH_GAMES: i64 = 20
+
+/// One line per hero and role, the most played first.
+pub fn hero_rows(records: [MatchRecord], picked: [u64], heroes: [Hero]) -> Vec<Vec<str>> {
+    let groups: Vec<Vec<u64>> = []
+    for i in picked {
+        let at = groups.find_index { g => records[g[0]].hero == records[i].hero && records[g[0]].role == records[i].role }
+        if at is .Some(g) { groups[g].push(i) } else { groups.push([i]) }
+    }
+    groups.sort_by { a, b => b.len().cmp(a.len()) }
+    let out: Vec<Vec<str>> = []
+    for g in groups {
+        let (won, decided, cs, cs_n, deaths, deaths_n) = (0i64, 0i64, 0i64, 0i64, 0i64, 0i64)
+        let (ahead, even, behind) = (0i64, 0i64, 0i64)
+        for i in g {
+            if records[i].won is .Some(w) { decided = decided + 1; if w { won = won + 1 } }
+            if records[i].last_hits_at(10) is .Some(n) { cs = cs + n; cs_n = cs_n + 1 }
+            if records[i].deaths is .Some(n) { deaths = deaths + n; deaths_n = deaths_n + 1 }
+            if records[i].lane == "won" { ahead = ahead + 1 }
+            if records[i].lane == "even" { even = even + 1 }
+            if records[i].lane == "lost" { behind = behind + 1 }
+        }
+        let games = g.len().to_i64()
+        out.push([
+            hero_label(records[g[0]].hero, heroes), role_text(records[g[0]].role), "$games"
+            if decided == 0 { "–" } else { percent(won.to_f64() / decided.to_f64()) }
+            average(cs, cs_n, 0), average(deaths, deaths_n, 1)
+            if ahead + even + behind == 0 { "–" } else { "$ahead / $even / $behind" }
+            if games < ENOUGH_GAMES { "Not enough data" } else { "" }
+        ])
+    }
+    out
+}
+
+/// One line per match. `days` holds the date of every record.
+pub fn match_rows(records: [MatchRecord], picked: [u64], heroes: [Hero], days: [str]) -> Vec<Vec<str>> {
+    let out: Vec<Vec<str>> = []
+    for i in picked {
+        let r = records[i].clone()
+        let items: Vec<str> = []
+        for item in r.items { if item.at is .Some(at) && !is_small(item.name) { items.push("${item_label(item.name)} ${time_text(at)}") } }
+        out.push([
+            days[i].clone(), hero_label(r.hero, heroes), role_text(r.role)
+            if r.won is .Some(w) { if w { "Won" } else { "Lost" } } else { "–" }
+            if r.lane.is_empty() { "–" } else { item_label(r.lane) }
+            or_dash(r.last_hits_at(5)), or_dash(r.last_hits_at(10)), or_dash(r.last_hits_at(15)), or_dash(r.last_hits_at(20))
+            or_dash(r.deaths)
+            if items.is_empty() { "–" } else { std.text.join(items, ", ") }
+        ])
+    }
+    out
+}
+
+/// Whose side a hero in the draft is on.
+@derive(Copy, Eq, Show)
+pub enum Side { Enemy, Teammate, Banned }
+
+@derive(Eq)
+pub struct Pick { name: str, side: Side, role: Role }
+
+/// How well a hero fits the picks so far.
+pub struct Judged {
+    name: str
+    label: str
+    /// The estimated chance to win.
+    chance: f64
+    /// What the matchups alone add, in log odds.
+    matchups: f64
+    good: Vec<str>
+    bad: Vec<str>
+    games: i64
+    wins: i64
+    /// Already picked or banned.
+    taken: bool
+}
+
+/// Matchup results move toward "no effect" as if this many even games were added.
+const CAUTION: f64 = 200.0
+/// The same for the player's own results, which only count from `ENOUGH_GAMES` games.
+const OWN_CAUTION: f64 = 50.0
+/// Smaller effects than this, in log odds, are not worth a line.
+const WORTH_SAYING: f64 = 0.04
+
+fn logit(p: f64) -> f64 { std.f64.ln(p / (1.0 - p)) }
+fn chance_of(x: f64) -> f64 { 1.0 / (1.0 + std.f64.exp(-x)) }
+
+/// The win rate at `rank`: 0 for all, 1 for Herald to 7 for Divine and Immortal together, since
+/// OpenDota has no Immortal results of its own.
+fn Hero.rate_at(h: Hero, rank: u64) -> f64 {
+    let (picks, wins) = (0i64, 0i64)
+    for i in 0..std.num.min(h.picks.len(), h.wins.len()) {
+        if rank == 0 || i + 1 == rank || (rank == 7 && i >= 6) { picks = picks + h.picks[i]; wins = wins + h.wins[i] }
+    }
+    (wins.to_f64() + 50.0) / (picks.to_f64() + 100.0)
+}
+
+fn Hero.pro_rate(h: Hero) -> f64 {
+    let (games, wins) = (0i64, 0i64)
+    for a in h.against { games = games + a.games_played; wins = wins + a.wins }
+    (wins.to_f64() + 50.0) / (games.to_f64() + 100.0)
+}
+
+/// Results of a hero against one other.
+@derive(Copy)
+pub struct Edge { games: i64, wins: i64, shift: f64 }
+
+/// How much better or worse than expected `h` does against `e`, in log odds.
+fn edge(h: Hero, e: Hero) -> Edge {
+    let (games, wins) = (0i64, 0i64)
+    for a in h.against { if a.hero_id == e.id { games = a.games_played; wins = a.wins } }
+    let expected = chance_of(logit(h.pro_rate()) - logit(e.pro_rate()))
+    Edge { games, wins, shift: logit((wins.to_f64() + CAUTION * expected) / (games.to_f64() + CAUTION)) - logit(expected) }
+}
+
+fn Hero.is_a(h: Hero, tag: str) -> bool { h.tags.contains(tag) }
+
+fn lane_of(role: Role) -> u64 { match role { .Carry | .HardSupport => 0, .Mid => 1, .Offlane | .SoftSupport => 2 } }
+
+/// The role a picked hero most likely has.
+pub fn likely_role(h: Hero) -> Role {
+    let lane: u64 = 0
+    for i in 0..h.lanes.len() { if h.lanes[i] > h.lanes[lane] { lane = i } }
+    let support = h.is_a("Support") && !h.is_a("Carry")
+    if lane == 1 { .Mid } else if lane == 0 { if support { .HardSupport } else { .Carry } } else if support { .SoftSupport } else { .Offlane }
+}
+
+/// Whether a hero is played in `role` often enough to suggest it.
+pub fn fits(h: Hero, role: Role) -> bool {
+    let all: i64 = 0
+    for n in h.lanes { all = all + n }
+    if all == 0 { return true }
+    let share = h.lanes[lane_of(role)].to_f64() / all.to_f64()
+    match role {
+        .SoftSupport | .HardSupport => h.is_a("Support") && share >= 0.15
+        .Carry => h.is_a("Carry") && share >= 0.25
+        _ => share >= 0.25
+    }
+}
+
+/// Whether an enemy in role `other` stands in the lane of `role`.
+fn shares_lane(role: Role, other: Role) -> bool {
+    match role {
+        .Mid => other == .Mid
+        .Carry | .HardSupport => other == .Offlane || other == .SoftSupport
+        .Offlane | .SoftSupport => other == .Carry || other == .HardSupport
+    }
+}
+
+@derive(Copy)
+priv struct Seen { at: u64, lane: bool, edge: Edge }
+
+/// Rates one hero against the draft.
+fn judge(h: Hero, role: Role, rank: u64, draft: [Pick], heroes: [Hero], records: [MatchRecord]) -> Judged {
+    let base = h.rate_at(rank)
+    let out = Judged { name: h.name.clone(), label: h.label.clone(), chance: 0.0, matchups: 0.0, good: [], bad: [], games: 0, wins: 0, taken: false }
+    for r in records {
+        if r.hero != h.name || r.role != role.key() { continue }
+        if r.won is .Some(w) { out.games = out.games + 1; if w { out.wins = out.wins + 1 } }
+    }
+    let odds = logit(base)
+    if out.games >= ENOUGH_GAMES { odds = logit((out.wins.to_f64() + OWN_CAUTION * base) / (out.games.to_f64() + OWN_CAUTION)) }
+    let (seen, allies): (Vec<Seen>, Vec<u64>) = ([], [])
+    for p in draft {
+        if p.name == h.name { out.taken = true }
+        let .Some(at) = heroes.find_index { x => x.name == p.name } else { continue }
+        if p.side == .Teammate { allies.push(at); odds = odds + logit(heroes[at].rate_at(rank)) }
+        if p.side == .Enemy {
+            odds = odds - logit(heroes[at].rate_at(rank))
+            seen.push(Seen { at, lane: shares_lane(role, p.role), edge: edge(h, heroes[at]) })
+        }
+    }
+    // The lane first, then the largest effect.
+    seen.sort_by { a, b =>
+        if a.lane != b.lane { return if a.lane { std.Ordering.Less } else { std.Ordering.Greater } }
+        let (x, y) = (std.f64.abs(a.edge.shift), std.f64.abs(b.edge.shift))
+        if x > y { std.Ordering.Less } else if x < y { std.Ordering.Greater } else { std.Ordering.Equal }
+    }
+    for s in seen {
+        odds = odds + s.edge.shift
+        out.matchups = out.matchups + s.edge.shift
+        if std.f64.abs(s.edge.shift) <= WORTH_SAYING { continue }
+        let well = s.edge.shift > 0.0
+        let line = "${if well { "Does well" } else { "Struggles" }} against ${heroes[s.at].label}${if s.lane { ", your lane" } else { "" }}: ${percent(s.edge.wins.to_f64() / s.edge.games.to_f64())} of ${s.edge.games} games"
+        if well { out.good.push(line) } else { out.bad.push(line) }
+    }
+    if allies.len() >= 2 {
+        for (tag, need) in [("Disabler", "stun or other disable"), ("Durable", "tanky hero")] {
+            let covered = false
+            for a in allies { if heroes[a].is_a(tag) { covered = true } }
+            if covered { continue }
+            if h.is_a(tag) { out.good.push("Gives the team a $need, which it lacks") } else { out.bad.push("Team still has no $need") }
+        }
+    }
+    out.chance = chance_of(odds)
+    out
+}
+
+/// Rates `names`, or every hero that fits the role when there are none. The best come first and
+/// the ones already picked last.
+pub fn compare(names: [str], role: Role, rank: u64, draft: [Pick], heroes: [Hero], records: [MatchRecord]) -> Vec<Judged> {
+    let out: Vec<Judged> = []
+    for h in heroes {
+        if if names.is_empty() { fits(h, role) } else { has(names, h.name) } { out.push(judge(h, role, rank, draft, heroes, records)) }
+    }
+    out.sort_by { a, b =>
+        if a.taken != b.taken { return if a.taken { std.Ordering.Greater } else { std.Ordering.Less } }
+        if a.chance > b.chance { std.Ordering.Less } else if a.chance < b.chance { std.Ordering.Greater } else { std.Ordering.Equal }
+    }
+    out
+}
+
+/// Up to eight heroes that `hero` does well against and eight that it struggles against, side by
+/// side: name, win rate and games of each, with an empty cell between.
+pub fn matchup_rows(hero: str, heroes: [Hero]) -> Vec<Vec<str>> {
+    let .Some(at) = heroes.find_index { h => h.name == hero } else { return [] }
+    let seen: Vec<Seen> = []
+    for i in 0..heroes.len() {
+        if i == at { continue }
+        let e = edge(heroes[at], heroes[i])
+        if e.games > 0 { seen.push(Seen { at: i, lane: false, edge: e }) }
+    }
+    seen.sort_by { a, b => if a.edge.shift > b.edge.shift { std.Ordering.Less } else if a.edge.shift < b.edge.shift { std.Ordering.Greater } else { std.Ordering.Equal } }
+    let (good, bad): (Vec<Vec<str>>, Vec<Vec<str>>) = ([], [])
+    for i in 0..seen.len() {
+        let (first, last) = (seen[i], seen[seen.len() - 1 - i])
+        if good.len() < 8 && first.edge.shift > 0.0 { good.push(first.cells(heroes)) }
+        if bad.len() < 8 && last.edge.shift < 0.0 { bad.push(last.cells(heroes)) }
+    }
+    let out: Vec<Vec<str>> = []
+    for i in 0..std.num.max(good.len(), bad.len()) {
+        let row: Vec<str> = []
+        for c in 0..3u64 { row.push(if i < good.len() { good[i][c].clone() } else { "" }) }
+        row.push("")
+        for c in 0..3u64 { row.push(if i < bad.len() { bad[i][c].clone() } else { "" }) }
+        out.push(move row)
+    }
+    out
+}
+
+priv fn Seen.cells(s: Seen, heroes: [Hero]) -> Vec<str> {
+    [heroes[s.at].label.clone(), percent(s.edge.wins.to_f64() / s.edge.games.to_f64()), "${s.edge.games}"]
+}
+
+/// Heroes whose name starts with `typed`, then ones that hold it anywhere, at most `limit`.
+pub fn find_heroes(typed: str, heroes: [Hero], limit: u64) -> Vec<u64> {
+    let want = std.text.ascii_lower_str(typed.trim())
+    let out: Vec<u64> = []
+    if want.is_empty() { return out }
+    for starts in [true, false] {
+        for i in 0..heroes.len() {
+            let label = std.text.ascii_lower_str(heroes[i].label)
+            if out.len() < limit && label.contains(want) && label.starts_with(want) == starts { out.push(i) }
+        }
+    }
+    out
+}
+
+/// The five heroes played most in `role`.
+pub fn most_played(records: [MatchRecord], role: Role, heroes: [Hero]) -> Vec<str> {
+    let counts: Vec<(str, i64)> = []
+    for r in records {
+        if r.role != role.key() || heroes.find_index({ h => h.name == r.hero }) is .None { continue }
+        let at = counts.find_index { c => c.0 == r.hero }
+        if at is .Some(i) { counts[i].1 = counts[i].1 + 1 } else { counts.push((r.hero.clone(), 1)) }
+    }
+    counts.sort_by { a, b => b.1.cmp(a.1) }
+    let out: Vec<str> = []
+    for c in counts { if out.len() < 5 { out.push(c.0.clone()) } }
+    out
+}
+
+/// What the reviewed matches have in common, one sentence each.
+pub fn patterns(records: [MatchRecord], reviews: [Review], hidden: [str]) -> Vec<str> {
+    let (all, late, quiet, quiet_known, alone, alone_late, spot) = (0i64, 0i64, 0i64, 0i64, 0i64, 0i64, 0i64)
+    for r in records {
+        if reviews.find_index({ x => x.id == r.id }) is .None { continue }
+        for d in r.falls {
+            all = all + 1
+            if d.at >= 1200 { late = late + 1 }
+            if d.quiet is .Some(q) { quiet_known = quiet_known + 1; if q { quiet = quiet + 1 } }
+            if d.past_river is .Some(far) && d.allies is .Some(near) {
+                spot = spot + 1
+                if near == 0 && far > 0 { alone = alone + 1; if d.at >= 1200 { alone_late = alone_late + 1 } }
+            }
+        }
+    }
+    let out: Vec<str> = []
+    if all > 0 { out.push("$late of $all deaths were after 20:00") }
+    if quiet_known > 0 { out.push("$quiet of $quiet_known deaths had no teammate fighting around that time") }
+    if spot > 0 {
+        out.push("$alone of $spot deaths with a recorded position were alone and past the river")
+        out.push("$alone_late of $spot deaths with a recorded position were alone, past the river, after 20:00")
+    }
+    for kind in hidden { out.push("Deaths $kind are no longer shown, because you marked most of them as not a mistake.") }
+    out
+}
+
+/// What followed each choice after a power rune, on average, the most common choice first.
+pub fn choice_rows(records: [MatchRecord], reviews: [Review]) -> Vec<Vec<str>> {
+    let groups: Vec<(str, i64, i64, i64, i64)> = []
+    for review in reviews {
+        let .Some(at) = records.find_index { r => r.id == review.id } else { continue }
+        let .Some(f) = records[at].facts else { continue }
+        for i in 0..std.num.min(review.options.len(), f.after_runes.len()) {
+            let a = f.after_runes[i].clone()
+            let g = groups.find_index { x => x.0 == review.options[i] } ?? groups.len()
+            if g == groups.len() { groups.push((review.options[i].clone(), 0, 0, 0, 0)) }
+            groups[g].1 = groups[g].1 + 1
+            groups[g].2 = groups[g].2 + a.gold
+            groups[g].3 = groups[g].3 + a.xp
+            groups[g].4 = groups[g].4 + a.deaths
+        }
+    }
+    groups.sort_by { a, b => b.1.cmp(a.1) }
+    let out: Vec<Vec<str>> = []
+    for g in groups { out.push([g.0.clone(), "${g.1}", grouped(rounded(g.2, g.1)), grouped(rounded(g.3, g.1)), average(g.4, g.1, 1), if g.1 < ENOUGH_GAMES { "Not enough data" } else { "" }]) }
+    out
+}
