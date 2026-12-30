@@ -168,7 +168,7 @@ test "offers another port when the first is taken" {
 /// The lines at a match time, as `name left` with `!` once the color changes.
 priv fn shown(ts: Timers, at: str) -> str {
     let now = parse_time(at) ?? 0
-    std.text.join(ts.lines(now).map { l => "${l.name} ${time_text(l.left)}${if l.soon { "!" } else { "" }}" }, ", ")
+    std.text.join(ts.lines(now, .None).map { l => "${l.name} ${time_text(l.left)}${if l.soon { "!" } else { "" }}" }, ", ")
 }
 
 test "shows the right rune and shrine through a match" {
@@ -197,13 +197,13 @@ test "timers follow the match clock through a pause and a reconnect" {
     for (i, seconds, paused, left) in [(1u64, 350i64, false, 10i64), (2, 351, true, 9), (3, 351, true, 9), (4, 351, true, 9), (5, 352, false, 8)] {
         s.update(update(PLAYING, seconds, paused), i * sec)
         let .Playing(c) = s.status(i * sec) else { fail std.NotFound {} }
-        assert c.paused == paused && ts.lines(c.seconds)[0].left == left
+        assert c.paused == paused && ts.lines(c.seconds, .None)[0].left == left
     }
     // Nothing while disconnected, then straight to the right time.
     assert s.status(60 * sec) == Status.NoData
     s.update(update(PLAYING, 420, false), 61 * sec)
     let .Playing(c) = s.status(61 * sec) else { fail std.NotFound {} }
-    assert ts.lines(c.seconds)[1] == Line { name: "Wisdom", left: 0, soon: true }
+    assert ts.lines(c.seconds, .None)[1] == Line { name: "Wisdom", left: 0, soon: true }
 }
 
 test "shows a player's own reminder only near its time" {
@@ -221,10 +221,127 @@ test "refuses timers it cannot follow" {
     }
 }
 
-test "keeps edited timers" {
+test "keeps edited files" {
     provide { std.sys.MemFs } {
-        assert load_timers("/cfg/timers.toml")?.list.len() == 4
+        assert parse_timers(load_or_create("/cfg/timers.toml", DEFAULT_TIMERS)?)?.list.len() == 4
         write_whole("/cfg/timers.toml", "[[timer]]\nname = \"a\"\nfirst = \"1:00\"\n")?
-        assert load_timers("/cfg/timers.toml")?.list.len() == 1
+        assert parse_timers(load_or_create("/cfg/timers.toml", DEFAULT_TIMERS)?)?.list.len() == 1
     }
+}
+
+test "shows a timer with a role only in that role" {
+    let ts = parse_timers("[[timer]]\nname = \"a\"\nfirst = \"1:00\"\nrole = \"mid\"\n")?
+    assert ts.lines(0, .Some(.Mid)).len() == 1
+    assert ts.lines(0, .Some(.Carry)).is_empty() && ts.lines(0, .None).is_empty()
+}
+
+test "shows the mid plan at its times, and only for mid" {
+    let p = parse_plan(DEFAULT_PLAN)?
+    let title = "none"
+    for (at, want) in [("-0:10", "none"), ("0:00", "Laning, until 5:30"), ("0:20", "none"), ("5:20", "6:00 rune"), ("5:54", "6:00 rune"), ("6:00", "none"), ("6:05", "After the rune, pick one"), ("6:30", "none"), ("8:10", "Until 20:00")] {
+        title = if p.phase_at(.Mid, parse_time(at) ?? 0) is .Some(i) { p.phases[i].title.clone() } else { "none" }
+        std.test.assert_eq(at, title, want)
+        assert p.phase_at(.Carry, parse_time(at) ?? 0) is .None
+    }
+}
+
+test "a hero's role wins over the usual one" {
+    let p = parse_plan("[heroes]\nember_spirit = \"mid\"\n")?
+    assert p.role_for("ember_spirit", .Some(.Carry)) == Option<Role>.Some(.Mid)
+    assert p.role_for("axe", .Some(.Carry)) == Option<Role>.Some(.Carry)
+    assert p.role_for("axe", .None) is .None
+}
+
+test "every role has goals by default" {
+    let p = parse_plan(DEFAULT_PLAN)?
+    for role in ROLES { assert goal_at(p, [], role, "", 300) is .Some }
+    assert goal_at(p, [], .Mid, "", 0) == Option<i64>.Some(0)
+    assert goal_at(p, [], .Mid, "", 150) == Option<i64>.Some(12)
+    assert goal_at(p, [], .Mid, "", 300) == Option<i64>.Some(24)
+    assert goal_at(p, [], .Mid, "", 450) == Option<i64>.Some(37)
+    assert goal_at(p, [], .Mid, "", 1200) == Option<i64>.Some(115)
+    assert goal_at(p, [], .Mid, "", 1201) is .None && goal_at(p, [], .Mid, "", -30) is .None
+}
+
+test "a goal for one hero is used for that hero only" {
+    let p = parse_plan("[[goal]]\nrole = \"mid\"\nlast_hits = { 10 = 50 }\n[[goal]]\nrole = \"mid\"\nhero = \"ember_spirit\"\nlast_hits = { 10 = 60 }\n")?
+    assert goal_at(p, [], .Mid, "ember_spirit", 600) == Option<i64>.Some(60)
+    assert goal_at(p, [], .Mid, "zuus", 600) == Option<i64>.Some(50)
+}
+
+test "refuses a plan it cannot follow" {
+    for bad in ["[heroes]\naxe = \"jungle\"", "[[phase]]\nrole = \"mid\"\ntitle = \"x\"", "[[phase]]\nat = \"1:00\"", "[[phase]]\nrole = \"mid\"\nat = \"1:00\"\npoints = [1]", "[[goal]]\nrole = \"mid\"", "[[goal]]\nrole = \"mid\"\nlast_hits = { x = 1 }"] {
+        let refused = try { let _ = parse_plan(bad)?; false } catch { BadSettings { .. } => true }
+        assert refused
+    }
+}
+
+priv fn cs_update(id: str, seconds: i64, last_hits: i64) -> Update {
+    let u = update(PLAYING, seconds, false)
+    u.map = .Some(Update.Map { clock_time: seconds, game_state: PLAYING, matchid: id.clone() })
+    u.player = .Some(Update.Player { last_hits: .Some(last_hits) })
+    u
+}
+
+test "marks last hits just after each minute of a real match" {
+    assert mark_of(cs_update("81", 300, 30)) == Option<Mark>.Some(Mark { minute: 5, last_hits: 30 })
+    assert mark_of(cs_update("81", 304, 30)) is .Some
+    assert mark_of(cs_update("81", 305, 30)) is .None
+    assert mark_of(cs_update("81", 3, 0)) is .None
+    for id in ["0", "", "../x"] { assert mark_of(cs_update(id, 300, 30)) is .None }
+    assert mark_of(update(PLAYING, 300, false)) is .None
+}
+
+test "keeps a match across a restart and skips damaged files" {
+    provide { std.sys.MemFs } {
+        let r = open_record("/m", MatchRecord { id: "81", hero: "axe", role: "offlane" })
+        assert r.add(Mark { minute: 1, last_hits: 4 })
+        assert !r.add(Mark { minute: 1, last_hits: 5 })
+        save_record("/m", r)?
+        let again = open_record("/m", MatchRecord { id: "81", hero: "axe", role: "offlane" })
+        assert again.add(Mark { minute: 2, last_hits: 9 })
+        save_record("/m", again)?
+        save_record("/m", MatchRecord { id: "101" })?
+        write_whole("/m/99.json", "{oops")?
+        let all = load_records("/m")?
+        assert all.len() == 2 && all[0].id == "101" && all[1].marks.len() == 2
+    }
+}
+
+test "personal goals follow the last ten matches in a role" {
+    let p = parse_plan(DEFAULT_PLAN)?
+    let records: Vec<MatchRecord> = []
+    for i in 0u64..12 {
+        // The newest ten have 40, the two older ones would raise the average.
+        let count: i64 = if i < 10 { 40 } else { 400 }
+        records.push(MatchRecord { id: "${100 - i}", role: "mid", marks: [Mark { minute: 10, last_hits: count }] })
+    }
+    assert personal_goal(records, .Mid, 10) == Option<i64>.Some(42)
+    assert personal_goal(records, .Mid, 5) is .None && personal_goal(records, .Carry, 10) is .None
+    assert personal_goal(records.view_of()[0..4], .Mid, 10) is .None
+    assert goal_at(p, records, .Mid, "", 600) == Option<i64>.Some(42)
+    p.personal_goals = false
+    assert goal_at(p, records, .Mid, "", 600) == Option<i64>.Some(50)
+}
+
+test "asks for a role once" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        let s = Settings { token: "abc" }
+        std.sys.Stdio.Capture.feed_text("jungle\n2\n")
+        ask_role(mut s, CFG)?
+        let saved = parse_settings(std.sys.Fs.read_text(CFG)?)?
+        assert saved.role == Option<Role>.Some(.Mid) && saved.role_asked
+        let skipped = Settings { token: "abc" }
+        ask_role(mut skipped, CFG)?
+        let again = parse_settings(std.sys.Fs.read_text(CFG)?)?
+        assert again.role is .None && again.role_asked
+    }
+}
+
+test "reads the hero and last hits, also when watching a match" {
+    let s = MatchState {}
+    s.update(std.json.decode<Update>(r#"{"player":{"last_hits":7,"denies":1},"hero":{"id":106,"name":"npc_dota_hero_ember_spirit"}}"#)?, 1)
+    assert s.hero == "ember_spirit" && s.last_hits == Option<i64>.Some(7)
+    s.update(std.json.decode<Update>(r#"{"player":{"team2":{"player0":{"last_hits":7}}},"hero":{"team2":{"player0":{"id":1}}}}"#)?, 2)
+    assert s.hero == "" && s.last_hits is .None
 }

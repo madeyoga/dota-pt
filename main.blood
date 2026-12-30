@@ -7,16 +7,37 @@ enum Msg { Refresh }
 
 struct Hud {
     status: Status = .NoData
+    hero: str = ""
+    last_hits: Option<i64> = .None
     timers: Timers
+    plan: Plan
+    usual: Option<Role>
+    records: Vec<MatchRecord>
+    /// Width of the main panel, which holds the clock, the timers and the last hits.
+    width: f32
     size: ui.Size
     x: f32
     y: f32
 }
 
-/// Room for the clock and for the longest and most lines the timers can show.
-fn window_size(timers: Timers) -> ui.Size {
-    let (longest, most) = timers.extent()
-    ui.Size.new(std.num.max(140.0f32, longest.to_f32() * 9.0 + 76.0), 44.0 + most.to_f32() * 22.0)
+const LINE: f32 = 22.0
+const PAD: f32 = 6.0
+/// The clock and the space around it.
+const TOP: f32 = 44.0
+
+/// Room for the longest and most lines that can ever be shown, so the window never resizes.
+fn fit(mut h: Hud) {
+    let (longest, most) = h.timers.extent()
+    h.width = std.num.max(140.0f32, longest.to_f32() * 9.0 + 76.0)
+    let wide = h.width
+    let points: u64 = 0
+    for p in h.plan.phases {
+        points = std.num.max(points, p.points.len() + 1)
+        wide = std.num.max(wide, p.title.len().to_f32() * 8.5 + 24.0)
+        for text in p.points { wide = std.num.max(wide, text.len().to_f32() * 8.0 + 24.0) }
+    }
+    let plan = if points == 0 { 0.0f32 } else { points.to_f32() * LINE + PAD * 3.0 }
+    h.size = ui.Size.new(wide, TOP + (most + 1).to_f32() * LINE + plan)
 }
 
 fn declare_window(h: Hud, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
@@ -30,45 +51,71 @@ fn declare_window(h: Hud, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
     sh.every("refresh", std.time.millis(100), .Refresh)
 }
 
+fn white() -> ui.Color { ui.Color.from_rgb(0xffffff, 1.0) }
+fn gray() -> ui.Color { ui.Color.from_rgb(0x9aa4b2, 1.0) }
+fn amber() -> ui.Color { ui.Color.from_rgb(0xffc857, 1.0) }
+
 fn draw(h: Hud, mut v: ui.View<Msg>) {
-    let white = ui.Color.from_rgb(0xffffff, 1.0)
-    let gray = ui.Color.from_rgb(0x9aa4b2, 1.0)
-    let amber = ui.Color.from_rgb(0xffc857, 1.0)
-    let live = h.status is .Playing(c) && !c.paused
+    let panel = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x0b0f14, 0.69)), radius: 8.0 })
     let text = match h.status {
         .Playing(c) => time_text(c.seconds)
         .NoMatch => "--:--"
         .NoData => "no data"
     }
-    let panel = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x0b0f14, 0.69)), radius: 8.0 })
-    let clock = v.style(ui.Style { font: ui.Font.sized(24.0, ui.FACE_REGULAR), color: .Some(if live { white } else { gray }) })
-    let lines = if h.status is .Playing(c) { h.timers.lines(c.seconds) } else { [] }
-    // The window keeps its size; the panel only covers what it shows.
-    v.col("window", ui.Box.fill()) { mut v =>
-        v.col("panel", ui.Box { style: panel, pad: ui.Insets.xy(10.0, 6.0) }) { mut v =>
-            v.row("top", ui.Box { h: .Fixed(32.0), align: .Center, justify: .Center }) { mut v =>
+    let live = h.status is .Playing(c) && !c.paused
+    let clock = v.style(ui.Style { font: ui.Font.sized(24.0, ui.FACE_REGULAR), color: .Some(if live { white() } else { gray() }) })
+    let role = h.plan.role_for(h.hero, h.usual)
+    // The window keeps its size; the panels only cover what they show.
+    v.col("window", ui.Box { w: .Fill, h: .Fill, gap: PAD }) { mut v =>
+        v.col("main", ui.Box { w: .Fixed(h.width), style: panel, pad: ui.Insets.xy(10.0, PAD) }) { mut v =>
+            v.row("top", ui.Box { h: .Fixed(TOP - PAD * 2.0), align: .Center, justify: .Center }) { mut v =>
                 v.text("clock", text, clock)
             }
-            for i in 0..lines.len() {
-                let color = if !live { gray } else if lines[i].soon { amber } else { white }
-                let style = v.style(ui.Style { font: ui.Font.sized(15.0, ui.FACE_REGULAR), color: .Some(color) })
-                v.row_ix(i, ui.Box { h: .Fixed(22.0), align: .Center, justify: .SpaceBetween }) { mut v =>
-                    v.text("name", lines[i].name, style)
-                    v.text("left", time_text(lines[i].left), style)
+            if h.status is .Playing(c) {
+                let lines = h.timers.lines(c.seconds, role)
+                for i in 0..lines.len() {
+                    pair(mut v, i, lines[i].name, time_text(lines[i].left), if !live { gray() } else if lines[i].soon { amber() } else { white() })
+                }
+                if h.last_hits is .Some(have) {
+                    let goal = if role is .Some(r) { goal_at(h.plan, h.records, r, h.hero, c.seconds) } else { Option<i64>.None }
+                    let count = if goal is .Some(want) { "$have/$want" } else { "$have" }
+                    let behind = goal is .Some(want) && have < want
+                    pair(mut v, lines.len(), "CS", count, if !live { gray() } else if behind { amber() } else { white() })
+                }
+            }
+        }
+        if h.status is .Playing(c) && role is .Some(r) && h.plan.phase_at(r, c.seconds) is .Some(at) {
+            let title = v.style(ui.Style { font: ui.Font.sized(15.0, ui.FACE_REGULAR), color: .Some(amber()) })
+            let point = v.style(ui.Style { font: ui.Font.sized(15.0, ui.FACE_REGULAR), color: .Some(white()) })
+            v.col("plan", ui.Box { style: panel, pad: ui.Insets.xy(10.0, PAD) }) { mut v =>
+                v.row("title", ui.Box { h: .Fixed(LINE), align: .Center }) { mut v => v.text("t", h.plan.phases[at].title, title) }
+                for i in 0..h.plan.phases[at].points.len() {
+                    v.row_ix(i, ui.Box { h: .Fixed(LINE), align: .Center }) { mut v => v.text("p", h.plan.phases[at].points[i], point) }
                 }
             }
         }
     }
 }
 
-fn run(settings: Settings, move timers: Timers, listener: std.os.Fd) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, ui.WindowHost } fails { std.sys.IoError } {
+/// A line with a name on the left and a value on the right.
+fn pair(mut v: ui.View<Msg>, ix: u64, name: str, value: str, color: ui.Color) {
+    let style = v.style(ui.Style { font: ui.Font.sized(15.0, ui.FACE_REGULAR), color: .Some(color) })
+    v.row_ix(ix, ui.Box { h: .Fixed(LINE), align: .Center, justify: .SpaceBetween }) { mut v =>
+        v.text("name", name, style)
+        v.text("value", value, style)
+    }
+}
+
+fn run(settings: Settings, move hud: Hud, matches: str, listener: std.os.Fd) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, ui.WindowHost } fails { std.sys.IoError } {
     let feed = std.sync.Shared.new_mutex<Feed>(Feed {})
     defer std.sync.Shared.release_mutex(move feed)
     let stop = std.sync.Atomic.new(false)
+    let plan = hud.plan.clone()
+    let usual = hud.usual
     scope {
         let server = fork {
             try {
-                provide { Gsi(feed.share(), settings.token.clone()) } {
+                provide { Gsi(feed.share(), settings.token.clone(), Saver { dir: matches.clone(), plan: plan.clone(), usual }) } {
                     http.serve_on(listener, http.ServeOptions { tick_ms: .Some(100), drain_ms: 100 }) { _ms =>
                         if stop.load(.Acquire) { http.TickAction.Stop } else { http.TickAction.Continue }
                     }?
@@ -79,8 +126,6 @@ fn run(settings: Settings, move timers: Timers, listener: std.os.Fd) needs { std
                 _ => fail std.sys.io(.Invalid, "GSI route")
             }
         }
-        let size = window_size(timers)
-        let hud = Hud { timers: move timers, size, x: settings.x, y: settings.y }
         let r = ui.app.Runner.open<ui.app.Main, Msg>()
         // The server only finishes early when it fails; that is reported below.
         while !server.is_finished() && r.next(
@@ -89,7 +134,11 @@ fn run(settings: Settings, move timers: Timers, listener: std.os.Fd) needs { std
             { _id, h, mut v => draw(h, mut v) },
             { mut h, move _msg, mut _cmds =>
                 let now = std.sys.Clock.now()
-                h.status = std.sync.Shared.with_mutex(feed, { f => f.state.status(now) })
+                std.sync.Shared.with_mutex(feed, { f =>
+                    h.status = f.state.status(now)
+                    if h.hero != f.state.hero { h.hero = f.state.hero.clone() }
+                    h.last_hits = f.state.last_hits
+                })
             },
         ) {}
         r.close()
@@ -106,8 +155,9 @@ pub fn main() -> u8 {
         try {
             let args = std.os.args()
             let remove = args.len() == 1 && args[0] == "--remove-setup"
-            if args.len() > 0 && !remove {
-                say("Usage: dota-pt [--remove-setup]")
+            let role = if args.len() == 2 && args[0] == "--role" { parse_role(args[1]) } else { Option<Role>.None }
+            if args.len() > 0 && !remove && role is .None {
+                say("Usage: dota-pt [--role carry|mid|offlane|soft-support|hard-support] [--remove-setup]")
                 return 2
             }
             let config = settings_path()?
@@ -117,14 +167,33 @@ pub fn main() -> u8 {
                 remove_setup(mut settings, config, steam)?
                 return 0
             }
-            let timers_path = std.path.join(std.path.parent(config) ?? "", "timers.toml")
-            let timers = load_timers(timers_path)?
-            say("Settings: $config\nTimers: $timers_path")
+            let dir = std.path.parent(config) ?? ""
+            let matches = std.path.join(dir, "matches")
+            let hud = Hud {
+                timers: parse_timers(load_or_create(std.path.join(dir, "timers.toml"), DEFAULT_TIMERS)?)?
+                plan: parse_plan(load_or_create(std.path.join(dir, "plan.toml"), DEFAULT_PLAN)?)?
+                usual: .None
+                records: load_records(matches)?
+                width: 0.0
+                size: ui.Size.new(0.0, 0.0)
+                x: settings.x
+                y: settings.y
+            }
+            fit(mut hud)
+            say("Your files (settings, timers.toml, plan.toml and saved matches): $dir")
             let .Some(listener) = open_port(mut settings, config)? else { return 1 }
             defer std.sys.Net.close_quiet(move listener)
             set_up_dota(mut settings, config, steam)?
+            if role is .Some(_) {
+                settings.role = role
+                settings.role_asked = true
+                save_settings(config, settings)?
+            }
+            ask_role(mut settings, config)?
+            hud.usual = settings.role
+            if settings.role is .Some(r) { say("Role: ${r.key()}. To change it, start with --role and another role.") }
             say("Listening for Dota on 127.0.0.1:${settings.port}. Press Ctrl+C to stop.")
-            run(settings, move timers, listener)?
+            run(settings, move hud, matches, listener)?
             0
         } catch {
             BadSettings { why } => { say("Bad settings: $why"); 1 }

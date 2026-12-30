@@ -1,0 +1,113 @@
+/// Saves last hits per minute, one file per match, and turns them into goals.
+namespace dota_pt
+
+@derive(std.Json, Copy, Eq, Show)
+pub struct Mark { minute: i64, last_hits: i64 }
+
+@derive(std.Json)
+pub struct MatchRecord {
+    id: str = ""
+    hero: str = ""
+    role: str = ""
+    marks: Vec<Mark> = []
+}
+
+/// A mark counts only this close after its minute, so that a reconnect does not record a late one.
+const MARK_WINDOW: i64 = 5
+/// How many recent matches a personal goal looks at, and how many of them it needs.
+const RECENT: u64 = 10
+const ENOUGH: i64 = 5
+
+/// The mark an update gives, if it falls just after a full minute of a match worth saving. Games
+/// without a match ID (such as local bot games) and custom games would distort the average.
+pub fn mark_of(u: Update) -> Option<Mark> {
+    let .Some(m) = u.map else { return .None }
+    let .Some(p) = u.player else { return .None }
+    let .Some(last_hits) = p.last_hits else { return .None }
+    if !is_match_id(m.matchid) || !m.customgamename.is_empty() { return .None }
+    if m.game_state != "DOTA_GAMERULES_STATE_GAME_IN_PROGRESS" || m.clock_time < 60 || m.clock_time % 60 >= MARK_WINDOW { return .None }
+    .Some(Mark { minute: m.clock_time / 60, last_hits })
+}
+
+/// The ID becomes a file name, so it may only hold digits.
+priv fn is_match_id(id: str) -> bool {
+    for i in 0..id.len() { if id.byte(i) < '0' || id.byte(i) > '9' { return false } }
+    !id.is_empty() && id != "0"
+}
+
+/// Adds a mark, returning whether it was new.
+pub fn MatchRecord.add(mut r: MatchRecord, mark: Mark) -> bool {
+    if r.marks.len() > 0 && r.marks[r.marks.len() - 1].minute >= mark.minute { return false }
+    r.marks.push(mark)
+    true
+}
+
+/// The saved record of the same match, or `fresh`, so that a restart in mid-match keeps earlier
+/// marks.
+pub fn open_record(dir: str, move fresh: MatchRecord) -> MatchRecord needs { std.sys.Fs } {
+    if read_record(std.path.join(dir, "${fresh.id}.json")) is .Some(r) { r } else { fresh }
+}
+
+pub fn save_record(dir: str, r: MatchRecord) needs { std.sys.Fs } fails { std.sys.IoError } {
+    write_whole(std.path.join(dir, "${r.id}.json"), std.json.encode(r))?
+}
+
+/// Every readable record, newest first: match IDs only go up.
+pub fn load_records(dir: str) -> Vec<MatchRecord> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<MatchRecord> = []
+    if !std.sys.Fs.exists(dir)? { return out }
+    for file in std.sys.Fs.list(dir)? {
+        if !file.name.ends_with(".json") { continue }
+        if read_record(std.path.join(dir, file.name)) is .Some(r) && is_match_id(r.id) { out.push(move r) }
+    }
+    out.sort_by { a, b => if a.id.len() != b.id.len() { b.id.len().cmp(a.id.len()) } else { b.id.cmp(a.id) } }
+    out
+}
+
+/// A damaged file is skipped: one lost match should not stop the app.
+priv fn read_record(path: str) -> Option<MatchRecord> needs { std.sys.Fs } {
+    let text: Option<str> = try std.sys.Fs.read_text(path)
+    let .Some(json) = text else { return .None }
+    let r: Option<MatchRecord> = try std.json.decode<MatchRecord>(json)
+    r
+}
+
+/// The player's average at `minute` in recent matches in `role`, plus 5%.
+pub fn personal_goal(records: [MatchRecord], role: Role, minute: i64) -> Option<i64> {
+    let key = role.key()
+    let looked: u64 = 0
+    let count: i64 = 0
+    let total: i64 = 0
+    for r in records {
+        if r.role != key { continue }
+        if looked == RECENT { break }
+        looked = looked + 1
+        for m in r.marks { if m.minute == minute { total = total + m.last_hits; count = count + 1 } }
+    }
+    // Rounded up, so that a small average still asks for one more.
+    if count < ENOUGH { .None } else { .Some((total * 105 + count * 100 - 1) / (count * 100)) }
+}
+
+/// The last hits to have at `now`, on straight lines between the goals. `.None` after the last one.
+pub fn goal_at(p: Plan, records: [MatchRecord], role: Role, hero: str, now: i64) -> Option<i64> {
+    let for_hero = false
+    for g in p.goals { if g.role == role && !hero.is_empty() && g.hero == hero { for_hero = true } }
+    let (from_time, from_count) = (0i64, 0i64)
+    let to: Option<(i64, i64)> = .None
+    for g in p.goals {
+        if g.role != role || g.hero != (if for_hero { hero } else { "" }) { continue }
+        let count = if p.personal_goals && !for_hero { personal_goal(records, role, g.minute) ?? g.last_hits } else { g.last_hits }
+        let time = g.minute * 60
+        if time <= now {
+            if time >= from_time { from_time = time; from_count = count }
+        } else if to is .Some(best) && best.0 <= time {
+            continue
+        } else {
+            to = .Some((time, count))
+        }
+    }
+    if now < 0 { return .None }
+    if now == from_time && now > 0 { return .Some(from_count) }
+    let .Some(next) = to else { return .None }
+    .Some(from_count + (next.1 - from_count) * (now - from_time) / (next.0 - from_time))
+}

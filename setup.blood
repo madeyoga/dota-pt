@@ -35,6 +35,20 @@ pub fn set_up_dota(mut s: Settings, config: str, steam: [str]) needs { std.sys.F
     }
 }
 
+/// Asks once which role the player usually plays. Plans and goals depend on it.
+pub fn ask_role(mut s: Settings, config: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    if s.role_asked { return }
+    say("Which role do you usually play? Your game plan and last-hit goals depend on it.\n  1 carry, 2 mid, 3 offlane, 4 soft-support, 5 hard-support")
+    loop {
+        let answer = ask("Role (Enter to skip):")?
+        s.role = parse_role(answer)
+        if s.role is .Some(_) || answer.is_empty() { break }
+        say("Type a number from 1 to 5, or a role name.")
+    }
+    s.role_asked = true
+    save_settings(config, s)?
+}
+
 /// Removes the GSI file again.
 pub fn remove_setup(mut s: Settings, config: str, steam: [str]) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
     let .Some(dota) = locate_dota(mut s, config, steam)? else { return }

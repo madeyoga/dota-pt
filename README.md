@@ -4,9 +4,10 @@ A quiet Dota 2 overlay for training habits, written in
 [Blood](https://github.com/anomalyco/blood). The plan is in
 [issue #1](https://github.com/madeyoga/dota-pt/issues/1).
 
-So far it shows the live match clock, with countdowns to the next rune and the
-next Wisdom Shrine, in a small transparent window that stays above the game, lets
-clicks through and never takes focus.
+So far it shows the live match clock, countdowns to the next rune and Wisdom Shrine,
+your last hits against a goal, and your own game plan for your role. It is a small
+transparent window that stays above the game, lets clicks through and never takes
+focus.
 
 ## Build it on Windows
 
@@ -50,24 +51,44 @@ Files from other apps there are left alone. Then:
 The clock dims while the game is paused. Stop the app with Ctrl+C in the terminal.
 `.\dota-pt.exe --remove-setup` removes the file from Dota again.
 
-The settings are in `%APPDATA%\dota-pt\config.toml`: the port, the token Dota sends
-with each update, and the overlay position.
+Everything you can change is in `%APPDATA%\dota-pt`. Restart dota-pt after a change.
+
+| File | Holds |
+|---|---|
+| `config.toml` | Port, token, overlay position and usual role |
+| `timers.toml` | Map timings and your own reminders |
+| `plan.toml` | Your game plan, last-hit goals and the heroes you always play in one role |
+| `matches\` | Last hits per minute, one file per match |
 
 ## Timers and your own reminders
 
-The timings are in `timers.toml`, next to `config.toml`. A line changes color 15
-seconds before its time. When a patch moves a rune, edit the file; no new build is
+The timings are in `timers.toml`. A line changes color 15 seconds before its time. When a patch moves a rune, edit the file; no new build is
 needed. Your own reminders go in the same file:
 
 ```toml
 [[timer]]
-name = "Clear wave for rune"
-first = "5:30"
+name = "Stack camp"
+first = "3:53"
 show = "0:20"
+role = "hard-support"
 ```
 
-This shows from 5:10 to 5:30. The file explains the other options. Restart dota-pt
-after a change.
+This shows from 3:33 to 3:53, and only when you play hard support. Leave `role` out
+to show it in every role.
+
+## Role, game plan and last-hit goals
+
+Dota does not tell apps which role you play. dota-pt asks for your usual role once.
+Change it with `.\dota-pt.exe --role carry`, or list a hero under `[heroes]` in
+`plan.toml` to always use one role for that hero.
+
+- **Game plan:** each phase in `plan.toml` belongs to a role and shows its points for a
+  few seconds when it starts. The file comes with an example for mid.
+- **Last hits:** `CS 26/30` means 26 now and 30 needed by now to stay on course for the
+  next goal. It is amber while behind. The goals in the file are starting points. After
+  5 saved matches in a role they become your own recent average plus 5%.
+
+Games without a match ID, such as local bot games, and custom games are not saved.
 
 ## When there is no clock
 

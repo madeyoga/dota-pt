@@ -10,6 +10,10 @@ pub struct Settings {
     y: f32 = 120.0
     /// The `dota 2 beta` folder, when the player had to give it. Empty to look it up in Steam.
     dota: str = ""
+    /// The role the player usually plays.
+    role: Option<Role> = .None
+    /// Whether the player was asked for a role, so that skipping the question sticks.
+    role_asked: bool = false
 }
 
 pub struct BadSettings { why: str }
@@ -44,6 +48,11 @@ pub fn parse_settings(text: str) -> Settings fails { BadSettings } {
         if number(o, "x") is .Some(x) { s.x = x }
         if number(o, "y") is .Some(y) { s.y = y }
     }
+    if doc.get_str("role") is .Some(role) {
+        s.role_asked = true
+        s.role = parse_role(role)
+        if s.role is .None && !role.is_empty() { fail BadSettings { why: "\"$role\" is not a role" } }
+    }
     if doc.get("dota") is .Some(d) { s.dota = d.get_str("path") ?? "" }
     s
 }
@@ -63,7 +72,9 @@ pub fn load_settings(path: str) -> Settings needs { std.sys.Fs, std.sys.Random }
 }
 
 pub fn save_settings(path: str, s: Settings) needs { std.sys.Fs } fails { std.sys.IoError } {
-    let text = "[gsi]\nport = ${s.port}\ntoken = \"${s.token}\"\n\n[overlay]\nx = ${s.x}\ny = ${s.y}\n"
+    let role = if s.role is .Some(r) { r.key() } else { "" }
+    let text = if s.role_asked { "role = \"$role\"\n\n" } else { "" }
+    text.push("[gsi]\nport = ${s.port}\ntoken = \"${s.token}\"\n\n[overlay]\nx = ${s.x}\ny = ${s.y}\n")
     if !s.dota.is_empty() { text.push("\n[dota]\npath = ${toml.format_toml_string(s.dota)}\n") }
     write_whole(path, text)?
 }
@@ -91,6 +102,8 @@ pub fn gsi_file(s: Settings) -> str {
     {
         "provider" "1"
         "map"      "1"
+        "player"   "1"
+        "hero"     "1"
     }
 }
 "#.replace("PORT", "${s.port}").replace("TOKEN", s.token)

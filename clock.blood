@@ -11,6 +11,8 @@ pub struct Update {
     auth: Option<Update.Auth> = .None
     /// Missing while the player is in the menus.
     map: Option<Update.Map> = .None
+    player: Option<Update.Player> = .None
+    hero: Option<Update.Hero> = .None
 }
 
 @derive(std.Json)
@@ -22,6 +24,26 @@ pub struct Update.Map {
     clock_time: i64 = 0
     paused: bool = false
     game_state: str = ""
+    matchid: str = ""
+    customgamename: str = ""
+}
+
+@derive(std.Json, Copy)
+pub struct Update.Player {
+    /// Missing when watching a match, where this section lists every player instead.
+    last_hits: Option<i64> = .None
+}
+
+@derive(std.Json)
+pub struct Update.Hero {
+    /// Such as `npc_dota_hero_ember_spirit`. Missing until a hero is picked.
+    name: str = ""
+}
+
+/// The hero without Dota's prefix, such as `ember_spirit`, or empty.
+pub fn Update.hero_name(u: Update) -> str {
+    let .Some(h) = u.hero else { return "" }
+    h.name.replace("npc_dota_hero_", "")
 }
 
 @derive(Copy, Eq, Show)
@@ -46,9 +68,10 @@ pub enum Status {
     Playing(MatchClock)
 }
 
-@derive(Copy)
 pub struct MatchState {
     clock: Option<MatchClock> = .None
+    hero: str = ""
+    last_hits: Option<i64> = .None
     /// `.None` until the first update.
     updated_ns: Option<u64> = .None
 }
@@ -56,6 +79,8 @@ pub struct MatchState {
 pub fn MatchState.update(mut s: MatchState, u: Update, now_ns: u64) {
     s.updated_ns = .Some(now_ns)
     s.clock = .None
+    s.hero = u.hero_name()
+    s.last_hits = if u.player is .Some(p) { p.last_hits } else { .None }
     if u.map is .Some(m) {
         // The clock also ticks during the draft, where it is not the match time.
         if m.game_state == "DOTA_GAMERULES_STATE_PRE_GAME" || m.game_state == "DOTA_GAMERULES_STATE_GAME_IN_PROGRESS" {

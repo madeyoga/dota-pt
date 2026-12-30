@@ -1,0 +1,166 @@
+/// The player's own plan and last-hit goals for each role. Shows what the player wrote, and
+/// never judges the live game.
+namespace dota_pt
+
+@derive(Copy, Eq, Show)
+pub enum Role { Carry, Mid, Offlane, SoftSupport, HardSupport }
+
+pub const ROLES: [Role; 5] = [.Carry, .Mid, .Offlane, .SoftSupport, .HardSupport]
+
+/// The name used in the files.
+pub fn Role.key(r: Role) -> str {
+    match r {
+        .Carry => "carry"
+        .Mid => "mid"
+        .Offlane => "offlane"
+        .SoftSupport => "soft-support"
+        .HardSupport => "hard-support"
+    }
+}
+
+/// A role by name or by position number, 1 to 5.
+pub fn parse_role(text: str) -> Option<Role> {
+    let want = std.text.ascii_lower_str(text.trim())
+    for i in 0..ROLES.len() {
+        if want == ROLES[i].key() || want == "${i + 1}" { return .Some(ROLES[i]) }
+    }
+    .None
+}
+
+pub struct Phase { role: Role, at: i64, show: i64, title: str, points: Vec<str> }
+
+/// Last hits to have at a minute, for a role or for one hero in that role.
+pub struct Goal { role: Role, hero: str, minute: i64, last_hits: i64 }
+
+pub struct HeroRole { hero: str, role: Role }
+
+pub struct Plan {
+    /// Replace the goals with ones based on the player's own matches, once there are enough.
+    personal_goals: bool = true
+    heroes: Vec<HeroRole>
+    phases: Vec<Phase>
+    goals: Vec<Goal>
+}
+
+/// The role for `hero`, or the player's usual one.
+pub fn Plan.role_for(p: Plan, hero: str, usual: Option<Role>) -> Option<Role> {
+    for h in p.heroes { if h.hero == hero { return .Some(h.role) } }
+    usual
+}
+
+/// Which phase to show at `now`, as an index into `phases`: the latest one that just started.
+pub fn Plan.phase_at(p: Plan, role: Role, now: i64) -> Option<u64> {
+    let found: Option<u64> = .None
+    for i in 0..p.phases.len() {
+        if p.phases[i].role != role || now < p.phases[i].at || now >= p.phases[i].at + p.phases[i].show { continue }
+        if found is .Some(best) && p.phases[best].at > p.phases[i].at { continue }
+        found = .Some(i)
+    }
+    found
+}
+
+pub const DEFAULT_PLAN: str = r#"# Your game plan and last-hit goals. Restart dota-pt after a change.
+# Roles: carry, mid, offlane, soft-support, hard-support.
+
+# Goals follow your own average, plus 5%, once 5 of your last 10 saved matches in a role
+# reached that minute. Set to false to always use the goals in this file.
+personal_goals = true
+
+# Heroes you always play in one role, whatever your usual role is.
+[heroes]
+# ember_spirit = "mid"
+
+# A phase shows its points when it starts, for as long as "show" says. This is an example for
+# mid: change it to your own plan, or add phases for other roles.
+[[phase]]
+role = "mid"
+at = "0:00"
+show = "0:20"
+title = "Laning, until 5:30"
+points = ["Squeeze everything out of the lane", "Respect the enemy around level 5", "Clear waves as fast as possible"]
+
+[[phase]]
+role = "mid"
+at = "5:20"
+show = "0:35"
+title = "6:00 rune"
+points = ["Clear the 5:30 wave fast, it meets at 5:45", "Cover the free side", "Go to the side the enemy goes for"]
+
+[[phase]]
+role = "mid"
+at = "6:05"
+show = "0:25"
+title = "After the rune, pick one"
+points = ["Contest the 7:00 shrine", "Push mid, take 2 camps, pressure", "Gank a pushed lane", "Clear the wave and jungle"]
+
+[[phase]]
+role = "mid"
+at = "8:00"
+show = "0:25"
+title = "Until 20:00"
+points = ["Spells or items on cooldown: farm", "Ult ready: smoke, then tower or Roshan", "Then farm until the next ult"]
+
+# Last hits to have at a minute. The numbers are starting points, so adjust them freely.
+# Add hero = "ember_spirit" to a goal to use it for that hero only.
+[[goal]]
+role = "carry"
+last_hits = { 5 = 22, 10 = 50, 15 = 85, 20 = 125 }
+
+[[goal]]
+role = "mid"
+last_hits = { 5 = 24, 10 = 50, 15 = 80, 20 = 115 }
+
+[[goal]]
+role = "offlane"
+last_hits = { 5 = 18, 10 = 40, 15 = 65, 20 = 95 }
+
+[[goal]]
+role = "soft-support"
+last_hits = { 10 = 12, 20 = 30 }
+
+[[goal]]
+role = "hard-support"
+last_hits = { 10 = 6, 20 = 20 }
+"#
+
+pub fn parse_plan(text: str) -> Plan fails { BadSettings } {
+    let doc = toml.parse(text) catch { e => fail BadSettings { why: "plan.toml line ${e.line}: ${e.msg}" } }
+    let out = Plan { heroes: [], phases: [], goals: [] }
+    if doc.get_bool("personal_goals") is .Some(on) { out.personal_goals = on }
+    if doc.get("heroes") is .Some(.Table(entries)) {
+        for e in entries { out.heroes.push(HeroRole { hero: e.key.clone(), role: role_from(e.value, e.key)? }) }
+    }
+    for t in doc.get_array("phase") ?? [] {
+        let title = t.get_str("title") ?? ""
+        let .Some(at) = time_of(t, "at", "plan.toml")? else { fail BadSettings { why: "plan.toml: phase \"$title\" needs an at time" } }
+        let points: Vec<str> = []
+        for p in t.get_array("points") ?? [] {
+            let .Str(point) = p else { fail BadSettings { why: "plan.toml: points of \"$title\" must be text in quotes" } }
+            points.push(point.clone())
+        }
+        out.phases.push(Phase { role: role_of(t, "role")?, at, show: time_of(t, "show", "plan.toml")? ?? 20, title, points })
+    }
+    for t in doc.get_array("goal") ?? [] {
+        let role = role_of(t, "role")?
+        let .Some(.Table(entries)) = t.get("last_hits") else { fail BadSettings { why: "plan.toml: a goal needs last_hits = { 5 = 20, 10 = 45 }" } }
+        for e in entries {
+            let minute = std.num.parse_i64(e.key) catch { std.Malformed { .. } | std.Overflow { .. } => 0 }
+            let count = if e.value is .Int(n) { n } else { -1 }
+            if minute < 1 || minute > 600 || count < 0 { fail BadSettings { why: "plan.toml: last_hits must pair minutes with counts, such as { 5 = 20 }" } }
+            out.goals.push(Goal { role, hero: t.get_str("hero") ?? "", minute, last_hits: count })
+        }
+    }
+    out
+}
+
+priv fn role_of(table: toml.Value, key: str) -> Role fails { BadSettings } {
+    role_from(table.get(key) ?? toml.Value.Str { v: "" }, key)?
+}
+
+priv fn role_from(value: toml.Value, key: str) -> Role fails { BadSettings } {
+    let text = if value is .Str(v) { v.clone() } else { "" }
+    let .Some(role) = parse_role(text) else {
+        fail BadSettings { why: "plan.toml: $key must be a role (carry, mid, offlane, soft-support or hard-support), not \"$text\"" }
+    }
+    role
+}
