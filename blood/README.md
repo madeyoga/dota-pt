@@ -23,6 +23,18 @@ blood build -o dota-pt-blood.exe
 
 Stop it with Ctrl+C.
 
+### "clang failed without a verifiable depfile"
+
+Blood hides the compiler's own message here. One cause is having several Visual
+Studio versions: Clang picks the newest, even if that one lacks the C++ tools,
+and then finds no Windows headers. Load the settings of an install that has them,
+then build in the same window:
+
+```powershell
+$vs = & "C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+cmd /k "call `"$vs\VC\Auxiliary\Build\vcvars64.bat`" && powershell"
+```
+
 ## Differences from the Rust version
 
 - It does not create the settings or the GSI file.
