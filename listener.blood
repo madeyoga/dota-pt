@@ -56,14 +56,16 @@ pub layer Gsi(move feed: std.sync.Shared<std.sync.Mutex<Feed>>, move token: str,
         }
         let now = std.sys.Clock.now()
         let worth = net_worth(body)
-        std.sync.Shared.with_mutex(feed, { mut f =>
+        let drafting = std.sync.Shared.with_mutex(feed, { mut f =>
             f.state.update(update, now)
             f.state.net_worth = worth
+            f.state.draft.update(update, body)
+            f.state.draft.open
         })
         let game_state = if update.map is .Some(m) { m.game_state.clone() } else { "in the menus" }
         record_raw(feed, body, token, now)
         save_match(feed, saver, update, body)
-        report(feed, "Receiving updates from Dota: ${state_words(game_state)}${missing_stats(body)}")
+        report(feed, "Receiving updates from Dota: ${state_words(game_state)}${if drafting { "" } else { missing_stats(body) }}")
         http.Response.empty(200)
     }
 }

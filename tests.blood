@@ -565,8 +565,8 @@ test "compares heroes with the picks so far" {
     let zeus = Pick { name: "zuus", side: .Enemy, role: .Mid }
     let against = compare([], .Mid, 0, [zeus], heroes, [])
     assert names_of(against) == ["lina", "axe", "zuus"] && against[2].taken && !against[0].taken
-    assert against[0].good == ["Against Zeus, your lane: 65% of 400 games"] && against[0].bad.is_empty()
-    assert against[1].matchups < 0.0 && against[1].bad == ["Against Zeus, your lane: 40% of 100 games"]
+    assert against[0].good == ["Zeus in lane: 65% of 400 games"] && against[0].bad.is_empty()
+    assert against[1].matchups < 0.0 && against[1].bad == ["Zeus in lane: 40% of 100 games"]
     // Two teammates without a tanky hero: Axe is one.
     let team = [Pick { name: "zuus", side: .Teammate, role: .Mid }, Pick { name: "lina", side: .Teammate, role: .Mid }]
     assert compare(["axe"], .Mid, 0, team, heroes, [])[0].good == ["Gives the team a tanky hero, which it lacks"]
@@ -592,6 +592,9 @@ test "lists the best and worst matchups side by side" {
 test "finds a hero from a part of the name" {
     let heroes = some_heroes()
     assert find_heroes("ZE", heroes, 6) == [1] && find_heroes("e", heroes, 6) == [1, 2] && find_heroes("e", heroes, 1) == [1]
+    let more = [Hero { id: 1, name: "pangolier", label: "Pangolier" }, Hero { id: 2, name: "phantom_assassin", label: "Phantom Assassin" }, Hero { id: 3, name: "antimage", label: "Anti-Mage" }, Hero { id: 4, name: "queenofpain", label: "Queen of Pain" }]
+    assert find_heroes("pa", more, 6) == [1, 0, 3]
+    assert find_heroes("qop", more, 6) == [3] && find_heroes("am", more, 6) == [2] && find_heroes("pan", more, 6) == [0]
     assert find_heroes(" ", heroes, 6).is_empty() && hero_label("nevermore", heroes) == "Shadow Fiend" && hero_label("lina", heroes) == "Lina"
 }
 
@@ -631,6 +634,79 @@ test "saves a note once the player stops typing" {
         let saved = load_notes("/d/notes.json")
         assert saved.len() == 1 && saved[0].text == "greedy" && saved[0].mistake == Option<bool>.Some(false)
         assert !d.open && d.data.records.is_empty() && d.usual == Option<Role>.Some(.Mid)
+    }
+}
+
+priv fn picking(state: str, rest: str) -> str { "{\"map\":{\"game_state\":\"DOTA_GAMERULES_STATE_$state\",\"matchid\":\"9\"},$rest}" }
+
+priv fn follow(mut d: Draft, body: str) fails { std.json.Bad } { d.update(std.json.decode<Update>(body)?, body) }
+
+test "follows a hero selection and takes the picks Dota sends" {
+    let d = Draft {}
+    assert d.said().is_empty()
+    // As in most matches: the draft is empty and only the player's own hero arrives.
+    follow(mut d, picking("HERO_SELECTION", "\"player\":{\"team_name\":\"dire\"},\"hero\":{\"id\":-1},\"draft\":{}"))?
+    assert d.picking && d.open && d.count == 1 && d.mine.is_empty() && d.said().contains("an empty draft")
+    follow(mut d, picking("STRATEGY_TIME", "\"player\":{\"team_name\":\"dire\"},\"hero\":{\"name\":\"npc_dota_hero_lina\"}"))?
+    assert !d.picking && d.open && d.count == 1 && d.mine == "lina" && d.sent.is_empty()
+    // Class names, numbers, empty slots and bans; the player is on Dire.
+    let full = "\"player\":{\"team_name\":\"dire\"},\"draft\":{\"activeteam\":2,\"team2\":{\"home_team\":true,\"pick0_id\":2,\"pick0_class\":\"zuus\",\"pick1_id\":0,\"pick1_class\":\"\",\"ban0_id\":3},\"team3\":{\"pick0_class\":\"npc_dota_hero_axe\"}}"
+    follow(mut d, picking("HERO_SELECTION", full))?
+    follow(mut d, picking("HERO_SELECTION", full))?
+    assert d.count == 2 && d.mine.is_empty() && d.said().contains("sent picks")
+    assert d.sent == [Sent { id: 2, side: .Enemy }, Sent { name: "zuus", side: .Enemy }, Sent { id: 3, side: .Banned }, Sent { name: "axe", side: .Teammate }]
+    follow(mut d, picking("GAME_IN_PROGRESS", "\"player\":{\"team_name\":\"dire\"}"))?
+    assert !d.open && d.count == 2 && d.sent.len() == 4
+    // Watching a match is not a hero selection of the player.
+    follow(mut d, picking("HERO_SELECTION", "\"player\":{\"team2\":{}},\"draft\":{\"team2\":{\"pick0_id\":2}}"))?
+    assert !d.picking && !d.open && d.count == 2
+}
+
+test "guesses the roles of a side together" {
+    let heroes = [
+        Hero { id: 1, name: "zuus", label: "Zeus", tags: ["Nuker"], lanes: [119, 268, 287] }
+        Hero { id: 2, name: "pudge", label: "Pudge", tags: ["Durable"], lanes: [482, 439, 964] }
+        Hero { id: 3, name: "axe", label: "Axe", tags: ["Durable"], lanes: [32, 51, 1222] }
+        Hero { id: 4, name: "lion", label: "Lion", tags: ["Support"], lanes: [852, 202, 891] }
+        Hero { id: 5, name: "juggernaut", label: "Juggernaut", tags: ["Carry"], lanes: [567, 19, 18] }
+    ]
+    let draft: Vec<Pick> = [Pick { name: h.name.clone(), side: .Enemy, role: .Carry } for h in heroes]
+    guess_roles(mut draft, .Enemy, heroes)
+    assert draft.map { p => p.role } == [Role.Mid, .HardSupport, .Offlane, .SoftSupport, .Carry] || draft.map { p => p.role } == [Role.Mid, .SoftSupport, .Offlane, .HardSupport, .Carry]
+    // A role the player chose stays, and nobody else gets it.
+    draft[1].role = .Mid
+    draft[1].fixed = true
+    guess_roles(mut draft, .Enemy, heroes)
+    assert draft[1].role == Role.Mid && draft[0].role != Role.Mid && draft[2].role == Role.Offlane && draft[4].role == Role.Carry
+}
+
+test "fills the board from Dota and starts over for the next match" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        let d = Desk { dir: "/d", usual: .Some(.Mid) }
+        write_whole("/d/heroes.json", std.json.encode(HeroData { fetched: 1, heroes: some_heroes() }))?
+        d.show(.Heroes)
+        let _a = d.act(.AddHero("lina"), 0)
+        let live = Draft { picking: true, open: true, count: 1, sent: [Sent { id: 2, side: .Enemy }, Sent { name: "zuus", side: .Enemy }] }
+        d.follow(live)
+        assert d.draft.map { p => p.name.clone() } == ["zuus"] && d.draft[0].side == Side.Enemy
+        // What the player removes stays away, and what is still typed keeps its field.
+        let _b = d.act(.DropPick("zuus"), 0)
+        let _c = d.act(.TypeHero(.Banned, "li"), 0)
+        live.sent.push(Sent { name: "axe", side: .Teammate })
+        d.follow(live)
+        assert d.draft.map { p => p.name.clone() } == ["axe"] && d.side == Side.Banned && d.hero_typed == "li"
+        // Closing the window during a hero selection keeps the picks.
+        d.close()
+        d.show(.Heroes)
+        assert d.draft.len() == 1
+        // The player's own hero is not a pick to compare against, and its matchups show.
+        live.mine = "axe"
+        d.follow(live)
+        assert d.draft.is_empty() && d.versus == "axe"
+        let _d = d.act(.AddHero("lina"), 0)
+        let _e = d.act(.Show(.Review), 0)
+        d.follow(Draft { picking: true, open: true, count: 2 })
+        assert d.draft.is_empty() && d.page == Page.Heroes
     }
 }
 

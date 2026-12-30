@@ -118,6 +118,7 @@ pub struct MatchState {
     /// Gold and experience per minute.
     rates: Option<(i64, i64)> = .None
     net_worth: Option<i64> = .None
+    draft: Draft = Draft {}
     /// `.None` until the first update.
     updated_ns: Option<u64> = .None
 }

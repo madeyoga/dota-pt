@@ -150,18 +150,12 @@ pub fn match_rows(records: [MatchRecord], picked: [u64], heroes: [Hero], days: [
     out
 }
 
-/// Whose side a hero in the draft is on.
-@derive(Copy, Eq, Show)
-pub enum Side { Enemy, Teammate, Banned }
-
-@derive(Eq)
-pub struct Pick { name: str, side: Side, role: Role }
-
 /// How well a hero fits the picks so far.
 pub struct Judged {
     name: str
     label: str
-    /// The estimated chance to win.
+    /// The estimated chance to win with this hero. How strong the other picks are on their own is
+    /// left out: it is the same for each hero, and would make this look like a prediction.
     chance: f64
     /// What the matchups alone add, in log odds.
     matchups: f64
@@ -215,14 +209,6 @@ fn Hero.is_a(h: Hero, tag: str) -> bool { h.tags.contains(tag) }
 
 fn lane_of(role: Role) -> u64 { match role { .Carry | .HardSupport => 0, .Mid => 1, .Offlane | .SoftSupport => 2 } }
 
-/// The role a picked hero most likely has.
-pub fn likely_role(h: Hero) -> Role {
-    let lane: u64 = 0
-    for i in 0..h.lanes.len() { if h.lanes[i] > h.lanes[lane] { lane = i } }
-    let support = h.is_a("Support") && !h.is_a("Carry")
-    if lane == 1 { .Mid } else if lane == 0 { if support { .HardSupport } else { .Carry } } else if support { .SoftSupport } else { .Offlane }
-}
-
 /// Whether a hero is played in `role` often enough to suggest it.
 pub fn fits(h: Hero, role: Role) -> bool {
     let all: i64 = 0
@@ -246,7 +232,7 @@ fn shares_lane(role: Role, other: Role) -> bool {
 }
 
 @derive(Copy)
-priv struct Seen { at: u64, lane: bool, edge: Edge }
+priv struct Matchup { at: u64, lane: bool, edge: Edge }
 
 /// Rates one hero against the draft.
 fn judge(h: Hero, role: Role, rank: u64, draft: [Pick], heroes: [Hero], records: [MatchRecord]) -> Judged {
@@ -258,15 +244,12 @@ fn judge(h: Hero, role: Role, rank: u64, draft: [Pick], heroes: [Hero], records:
     }
     let odds = logit(base)
     if out.games >= ENOUGH_GAMES { odds = logit((out.wins.to_f64() + OWN_CAUTION * base) / (out.games.to_f64() + OWN_CAUTION)) }
-    let (seen, allies): (Vec<Seen>, Vec<u64>) = ([], [])
+    let (seen, allies): (Vec<Matchup>, Vec<u64>) = ([], [])
     for p in draft {
         if p.name == h.name { out.taken = true }
         let .Some(at) = heroes.find_index { x => x.name == p.name } else { continue }
-        if p.side == .Teammate { allies.push(at); odds = odds + logit(heroes[at].rate_at(rank)) }
-        if p.side == .Enemy {
-            odds = odds - logit(heroes[at].rate_at(rank))
-            seen.push(Seen { at, lane: shares_lane(role, p.role), edge: edge(h, heroes[at]) })
-        }
+        if p.side == .Teammate { allies.push(at) }
+        if p.side == .Enemy { seen.push(Matchup { at, lane: shares_lane(role, p.role), edge: edge(h, heroes[at]) }) }
     }
     // The lane first, then the largest effect.
     seen.sort_by { a, b =>
@@ -279,7 +262,7 @@ fn judge(h: Hero, role: Role, rank: u64, draft: [Pick], heroes: [Hero], records:
         out.matchups = out.matchups + s.edge.shift
         if std.f64.abs(s.edge.shift) <= WORTH_SAYING { continue }
         let well = s.edge.shift > 0.0
-        let line = "Against ${heroes[s.at].label}${if s.lane { ", your lane" } else { "" }}: ${percent(s.edge.wins.to_f64() / s.edge.games.to_f64())} of ${s.edge.games} games"
+        let line = "${heroes[s.at].label}${if s.lane { " in lane" } else { "" }}: ${percent(s.edge.wins.to_f64() / s.edge.games.to_f64())} of ${s.edge.games} games"
         if well { out.good.push(line) } else { out.bad.push(line) }
     }
     if allies.len() >= 2 {
@@ -312,11 +295,11 @@ pub fn compare(names: [str], role: Role, rank: u64, draft: [Pick], heroes: [Hero
 /// side: name, win rate and games of each, with an empty cell between.
 pub fn matchup_rows(hero: str, heroes: [Hero]) -> Vec<Vec<str>> {
     let .Some(at) = heroes.find_index { h => h.name == hero } else { return [] }
-    let seen: Vec<Seen> = []
+    let seen: Vec<Matchup> = []
     for i in 0..heroes.len() {
         if i == at { continue }
         let e = edge(heroes[at], heroes[i])
-        if e.games > 0 { seen.push(Seen { at: i, lane: false, edge: e }) }
+        if e.games > 0 { seen.push(Matchup { at: i, lane: false, edge: e }) }
     }
     seen.sort_by { a, b => if a.edge.shift > b.edge.shift { std.Ordering.Less } else if a.edge.shift < b.edge.shift { std.Ordering.Greater } else { std.Ordering.Equal } }
     let (good, bad): (Vec<Vec<str>>, Vec<Vec<str>>) = ([], [])
@@ -336,19 +319,32 @@ pub fn matchup_rows(hero: str, heroes: [Hero]) -> Vec<Vec<str>> {
     out
 }
 
-priv fn Seen.cells(s: Seen, heroes: [Hero]) -> Vec<str> {
+priv fn Matchup.cells(s: Matchup, heroes: [Hero]) -> Vec<str> {
     [heroes[s.at].label.clone(), percent(s.edge.wins.to_f64() / s.edge.games.to_f64()), "${s.edge.games}"]
 }
 
-/// Heroes whose name starts with `typed`, then ones that hold it anywhere, at most `limit`.
+/// The first letters of a name with several words, such as `qop`, or empty.
+fn initials(label: str) -> str {
+    let (out, words) = ("", 0u64)
+    for word in label.replace("-", " ").split(" ") {
+        if word.is_empty() { continue }
+        out = "$out${word[0..1].clone()}"
+        words = words + 1
+    }
+    if words < 2 { "" } else { std.text.ascii_lower_str(out) }
+}
+
+/// Heroes whose initials are `typed`, then ones whose name starts with it, then ones that hold it
+/// anywhere, at most `limit`.
 pub fn find_heroes(typed: str, heroes: [Hero], limit: u64) -> Vec<u64> {
     let want = std.text.ascii_lower_str(typed.trim())
     let out: Vec<u64> = []
     if want.is_empty() { return out }
-    for starts in [true, false] {
+    for step in 0..3 {
         for i in 0..heroes.len() {
             let label = std.text.ascii_lower_str(heroes[i].label)
-            if out.len() < limit && label.contains(want) && label.starts_with(want) == starts { out.push(i) }
+            let fits = match step { 0 => initials(label) == want, 1 => label.starts_with(want), _ => label.contains(want) }
+            if out.len() < limit && fits && !out.contains(i) { out.push(i) }
         }
     }
     out

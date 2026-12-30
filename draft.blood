@@ -1,0 +1,143 @@
+/// The hero selection as Dota reports it, and the picks so far.
+namespace dota_pt
+
+/// Whose side a hero in the draft is on.
+@derive(Copy, Eq, Show)
+pub enum Side { Enemy, Teammate, Banned }
+
+@derive(Eq)
+pub struct Pick {
+    name: str
+    side: Side
+    role: Role
+    /// The player chose the role, so it is not guessed again.
+    fixed: bool = false
+}
+
+/// A hero in Dota's draft section, which names it, numbers it, or both.
+@derive(Eq, Show)
+pub struct Sent { name: str = "", id: i64 = 0, side: Side }
+
+/// The last hero selection. While the player is in a match, Dota always sends their own hero. It
+/// is not known to send the other picks in every mode, so the window says what arrived.
+@derive(Eq)
+pub struct Draft {
+    /// Heroes are being picked right now.
+    picking: bool = false
+    /// From the first pick until the match starts.
+    open: bool = false
+    /// Goes up with every hero selection.
+    count: u64 = 0
+    /// The player's own hero, or empty.
+    mine: str = ""
+    sent: Vec<Sent> = []
+    /// Whether the updates had a draft section at all, even an empty one.
+    has_section: bool = false
+}
+
+/// Follows an update. A match that is only watched does not count.
+pub fn Draft.update(mut d: Draft, u: Update, body: str) {
+    let state = if u.map is .Some(m) { m.game_state.replace("DOTA_GAMERULES_STATE_", "") } else { "" }
+    let picking = state == "HERO_SELECTION"
+    d.open = picking || state == "STRATEGY_TIME" || state == "TEAM_SHOWCASE" || state == "WAIT_FOR_MAP_TO_LOAD"
+    let seen: Option<Seen> = if d.open { try read_seen(body) } else { .None }
+    if !d.open || (seen is .Some(s) && s.watching) { d.picking = false; d.open = false; return }
+    if picking && !d.picking { d = Draft { open: true, count: d.count + 1 } }
+    d.picking = picking
+    if !u.hero_name().is_empty() { d.mine = u.hero_name() }
+    if seen is .Some(s) {
+        d.has_section = d.has_section || s.section
+        for x in s.heroes { if !d.sent.contains(x) { d.sent.push(x.clone()) } }
+    }
+}
+
+priv struct Seen { watching: bool = false, section: bool = false, heroes: Vec<Sent> = [] }
+
+priv fn read_seen(body: str) -> Seen fails { std.json.Bad } {
+    let doc = std.json.Cursor.new(std.bytes.of_str(body).view_of())
+    let out = Seen {}
+    let mine = ""
+    if doc.opt_field("player")? is .Some(player) {
+        // A spectator gets every player here, by team.
+        if player.opt_field("team2")? is .Some(_) || player.opt_field("team3")? is .Some(_) { out.watching = true; return out }
+        mine = player.opt_str("team_name")? ?? ""
+    }
+    let .Some(draft) = doc.opt_field("draft")? else { return out }
+    out.section = true
+    if mine != "radiant" && mine != "dire" { return out }
+    for (key, team) in [("team2", "radiant"), ("team3", "dire")] {
+        let .Some(found) = draft.opt_field(key)? else { continue }
+        let slots = found
+        while slots.next_field()? is .Some(f) {
+            // Such as pick0_id, pick0_class and ban3_id.
+            let slot = f.key_str()?
+            let picked = slot.starts_with("pick")
+            if !picked && !slot.starts_with("ban") { continue }
+            let side = if !picked { Side.Banned } else if team == mine { Side.Teammate } else { Side.Enemy }
+            if slot.ends_with("_class") {
+                let name = f.value.as_str()?.replace("npc_dota_hero_", "")
+                if !name.is_empty() { out.heroes.push(Sent { name, side }) }
+            } else if slot.ends_with("_id") {
+                let id = f.value.as_i64()?
+                if id > 0 { out.heroes.push(Sent { id, side }) }
+            }
+        }
+    }
+    out
+}
+
+/// What Dota sent in the last hero selection, or empty when there was none.
+pub fn Draft.said(d: Draft) -> str {
+    if d.count == 0 { return "" }
+    if !d.sent.is_empty() { return "In the last hero selection, Dota sent picks or bans of other players." }
+    if d.has_section { return "In the last hero selection, Dota sent an empty draft: no picks of other players." }
+    "In the last hero selection, Dota sent no draft."
+}
+
+/// Every way to give out the roles has a number; these find a hero's role in it.
+const PLACES: [u64; 5] = [1, 5, 25, 125, 625]
+
+/// Guesses the roles of one side together, since each is taken once: two offlaners in a row mean
+/// that one of them plays something else. Roles the player chose stay.
+pub fn guess_roles(mut draft: Vec<Pick>, side: Side, heroes: [Hero]) {
+    let (free, taken): (Vec<u64>, Vec<Role>) = ([], [])
+    for i in 0..draft.len() {
+        if draft[i].side != side { continue }
+        if draft[i].fixed { taken.push(draft[i].role) } else { free.push(i) }
+    }
+    if free.is_empty() || free.len() > ROLES.len() { return }
+    let weights: Vec<Vec<f64>> = []
+    for i in free {
+        let at = heroes.find_index { h => h.name == draft[i].name }
+        weights.push([if at is .Some(h) { role_weight(heroes[h], r) } else { 0.2 } for r in ROLES])
+    }
+    let (best, best_code): (f64, Option<u64>) = (-1.0, .None)
+    let codes: u64 = 1
+    for _i in free { codes = codes * ROLES.len() }
+    for code in 0..codes {
+        let (score, used) = (1.0f64, 0u64)
+        for n in 0..free.len() {
+            let r = code / PLACES[n] % ROLES.len()
+            if (used >> r) & 1 == 1 { score = -1.0; break }
+            used = used | (1 << r)
+            // A role the player gave to someone else is only used when nothing else is left.
+            score = score * weights[n][r] * (if taken.contains(ROLES[r]) { 0.001 } else { 1.0 })
+        }
+        if score > best { best = score; best_code = .Some(code) }
+    }
+    if best_code is .Some(code) { for n in 0..free.len() { draft[free[n]].role = ROLES[code / PLACES[n] % ROLES.len()] } }
+}
+
+/// How often a hero is played in a role, from the lanes it is seen in and OpenDota's tags.
+fn role_weight(h: Hero, role: Role) -> f64 {
+    let all: i64 = 0
+    for n in h.lanes { all = all + n }
+    let lane = lane_of(role)
+    let share = ((if lane < h.lanes.len() { h.lanes[lane] } else { 0 }).to_f64() + 20.0) / (all.to_f64() + 60.0)
+    let support = if !h.is_a("Support") { 0.1 } else if h.is_a("Carry") { 0.5 } else { 0.9 }
+    match role {
+        .Mid => share
+        .Carry | .Offlane => share * (1.0 - support)
+        .SoftSupport | .HardSupport => share * support
+    }
+}

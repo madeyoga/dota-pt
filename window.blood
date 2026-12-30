@@ -240,7 +240,7 @@ pub fn draw_desk(d: Desk, mut v: ui.View<Msg>) {
                 match d.page {
                     .History => history_page(d, width, mut v)
                     .Review => review_page(d, width, mut v)
-                    .Heroes => heroes_page(d, mut v)
+                    .Heroes => heroes_page(d, width, mut v)
                     .Settings => settings_page(d, mut v)
                 }
             }
@@ -366,7 +366,7 @@ fn chart(d: Desk, width: f32, mut v: ui.View<Msg>) {
             return
         }
         let (most, total) = (10i64, 0i64)
-        for p in d.points { most = std.num.max(most, p.0); total = total + p.0 }
+        for p in d.points { most = std.num.max(most, p.last_hits); total = total + p.last_hits }
         if d.goal is .Some(g) { most = std.num.max(most, g) }
         let step: i64 = 500
         for s in [200i64, 100, 50, 25, 20, 10, 5] { if most <= s * 5 { step = s } }
@@ -382,10 +382,10 @@ fn chart(d: Desk, width: f32, mut v: ui.View<Msg>) {
         let strips = v.scope_id().child("plot").child("strips")
         let hot: Option<u64> = .None
         for i in 0..n { if v.is_hovered(strips.index(i)) { hot = .Some(i) } }
-        words(mut v, "note", if hot is .Some(i) { "${d.points[i].0} last hits: ${d.points[i].1}" } else { "${if d.goal is .Some(g) { "Your goal for the next match is $g. " } else { "" }}${if n == d.picked.len() { "$n matches" } else { "$n of ${d.picked.len()} matches have this number" }}, oldest on the left. Point at one to see it." }, 13.0, if hot is .Some(_) { ink() } else { dim() })
-        let last = d.points[n - 1].0
+        words(mut v, "note", if hot is .Some(i) { "${d.points[i].last_hits} last hits: ${d.points[i].text}" } else { "${if d.goal is .Some(g) { "Your goal for the next match is $g. " } else { "" }}${if n == d.picked.len() { "$n matches" } else { "$n of ${d.picked.len()} matches have this number" }}, oldest on the left. Click one to review it." }, 13.0, if hot is .Some(_) { ink() } else { dim() })
+        let last = d.points[n - 1].last_hits
         let dots: Vec<ui.canvas.Pt> = []
-        for i in 0..n { dots.push(ui.canvas.Pt.new(CHART_LEFT + if n == 1 { inner / 2.0 } else { gap * i.to_f32() }, CHART_TOP + high * (1.0 - d.points[i].0.to_f32() / top.to_f32()))) }
+        for i in 0..n { dots.push(ui.canvas.Pt.new(CHART_LEFT + if n == 1 { inner / 2.0 } else { gap * i.to_f32() }, CHART_TOP + high * (1.0 - d.points[i].last_hits.to_f32() / top.to_f32()))) }
         v.stack("plot", ui.Box { w: .Fixed(width), h: .Fixed(CHART_HIGH) }) { mut v =>
             v.canvas("lines", ui.Size.new(width, CHART_HIGH)) { mut c, _ =>
                 let right = CHART_LEFT + inner
@@ -414,7 +414,7 @@ fn chart(d: Desk, width: f32, mut v: ui.View<Msg>) {
                 for i in 0..n {
                     // The first strip starts at the edge when its left half would not fit.
                     let w = if i == 0 && first < 0.0 { gap + first } else { gap }
-                    v.col_ix(i, ui.Box { w: .Fixed(w), h: .Fill }) { mut v => v.on_click(.Do(.CloseMenu)) }
+                    v.col_ix(i, ui.Box { w: .Fixed(w), h: .Fill }) { mut v => v.on_click(.Do(if d.points[i].review is .Some(at) { .Review(at) } else { .CloseMenu })) }
                 }
             }
         }
@@ -437,7 +437,11 @@ fn review_page(d: Desk, width: f32, mut v: ui.View<Msg>) {
         return
     }
     let r = d.data.reviews[d.review].clone()
-    choice(mut v, d, "match", "Match", .Match, 420.0)
+    v.row("which", ui.Box { gap: 8.0, align: .End }) { mut v =>
+        choice(mut v, d, "match", "Match", .Match, 420.0)
+        if d.review + 1 < d.data.reviews.len() { button(mut v, "older", "Older", false, .Review(d.review + 1)) }
+        if d.review > 0 { button(mut v, "newer", "Newer", false, .Review(d.review - 1)) }
+    }
     v.col("work", ui.Box { gap: 10.0 }) { mut v =>
         lead(mut v, "title", if r.work.is_empty() { "Nothing to work on from this match" } else { "Work on next match" })
         if r.work.is_empty() { words(mut v, "none", "No rule found anything. Goals were met, or there was too little data to tell.", 13.0, dim()) }
@@ -586,14 +590,19 @@ fn damage_part(damage: Damage, mut v: ui.View<Msg>) {
 }
 
 /// A field for a hero's name. The heroes that match cover what is below it, so nothing moves while
-/// typing. Enter takes the first and Escape none.
-fn hero_field(mut v: ui.View<Msg>, d: Desk, key: str, hint: str, typed: str, width: ui.Sizing, add: |str| -> Act, send: |move str| -> Msg) {
+/// typing. The arrow keys move the mark, Enter takes the marked hero and Escape none.
+fn hero_field(mut v: ui.View<Msg>, d: Desk, on_board: bool, hint: str, typed: str, width: ui.Sizing, add: |str| -> Act, send: |move str| -> Msg) {
     let heroes = d.data.heroes.heroes.view_of()
     let found = find_heroes(typed, heroes, 6)
-    v.col(key, ui.Box { w: width, h: .Fixed(32.0), gap: 4.0 }) { mut v =>
+    let mark = std.num.min(d.mark, std.num.max(found.len(), 1) - 1)
+    v.col("add", ui.Box { w: width, h: .Fixed(32.0), gap: 4.0 }) { mut v =>
         entry(mut v, "name", hint, typed, .Fill, send)
-        v.on_key(.Enter, ui.Mods {}, .Do(add(first_match(typed, heroes))))
+        // The keys belong to the field above.
+        if on_board { v.on_key(.Tab, ui.Mods {}, .Do(.NextSide)) }
         if typed.trim().is_empty() { return }
+        if !found.is_empty() { v.on_key(.Enter, ui.Mods {}, .Do(add(heroes[found[mark]].name))) }
+        v.on_key(.Down, ui.Mods {}, .Do(.Mark(std.num.min(mark + 1, std.num.max(found.len(), 1) - 1))))
+        v.on_key(.Up, ui.Mods {}, .Do(.Mark(if mark == 0 { 0 } else { mark - 1 })))
         let list = floating(mut v)
         v.col("found", ui.Box { style: list }) { mut v =>
             if found.is_empty() { v.col("none", ui.Box { pad: ui.Insets.xy(8.0, 5.0) }) { mut v => words(mut v, "t", "No hero has that name.", 13.0, dim()) } }
@@ -601,7 +610,7 @@ fn hero_field(mut v: ui.View<Msg>, d: Desk, key: str, hint: str, typed: str, wid
                 let hero = heroes[found[n]].clone()
                 let row = v.style(ui.Style {
                     font: ui.Font.sized(13.0, ui.FACE_REGULAR), pad: ui.Insets.xy(8.0, 5.0), radius: 4.0, color: .Some(ink()), focus_for: v.scope_id().child(hero.name)
-                    bg: .Some(if n == 0 { raised() } else { ui.Color.clear() }), hover_bg: .Some(rule()), pressed_bg: .Some(rule())
+                    bg: .Some(if n == mark { raised() } else { ui.Color.clear() }), hover_bg: .Some(rule()), pressed_bg: .Some(rule())
                 })
                 v.button_box(hero.name, hero.label, .Fill, .Fixed(MENU_ROW), row, .Do(add(hero.name)))
             }
@@ -609,13 +618,17 @@ fn hero_field(mut v: ui.View<Msg>, d: Desk, key: str, hint: str, typed: str, wid
     }
 }
 
-/// The hero that Enter takes, or empty.
-fn first_match(typed: str, heroes: [Hero]) -> str {
-    let found = find_heroes(typed, heroes, 1)
-    if found.is_empty() { "" } else { heroes[found[0]].name.clone() }
-}
+const SIDES: [Side; 3] = [.Enemy, .Teammate, .Banned]
+/// The width of the picks. The comparison is next to them, so it stays in place as they fill up.
+const BOARD: f32 = 296.0
+const BOARD_GAP: f32 = 24.0
 
-fn heroes_page(d: Desk, mut v: ui.View<Msg>) {
+fn Side.key(s: Side) -> str { match s { .Enemy => "enemy", .Teammate => "teammate", .Banned => "banned" } }
+
+/// The field of a side on the Heroes page, as `heroes_page` places it.
+fn field_id(side: Side) -> ui.Id { ui.key("window").child("Heroes").child("page").child("board").child("picks").child(side.key()).child("add").child("name") }
+
+fn heroes_page(d: Desk, width: f32, mut v: ui.View<Msg>) {
     let heroes = d.data.heroes.heroes.view_of()
     if heroes.is_empty() {
         section(mut v, "empty", "No hero results yet", "The comparison needs hero win rates and matchups from OpenDota. The download takes about 4 minutes and runs in the background.") { mut v => job_row(mut v, d, "Download hero results", .Heroes) }
@@ -628,36 +641,15 @@ fn heroes_page(d: Desk, mut v: ui.View<Msg>) {
         choice(mut v, d, "rank", "Rank", .Rank, 190.0)
         one_of(mut v, "whose", [Pickable { label: "My heroes", on: !all, act: .AllHeroes(false) }, Pickable { label: "All heroes", on: all, act: .AllHeroes(true) }])
     }
-    v.col("draft", ui.Box { gap: 10.0 }) { mut v =>
-        v.row("top", ui.Box { h: .Fixed(26.0), align: .Center, justify: .SpaceBetween }) { mut v =>
-            heading(mut v, "title", "Picks so far")
-            if !d.draft.is_empty() { small_button(mut v, "clear", "Clear all", .ClearPicks) }
-        }
-        v.row("sides", ui.Box { gap: 24.0 }) { mut v =>
-            for (side, title, hint) in [(Side.Enemy, "Enemies", "Add an enemy"), (Side.Teammate, "Teammates", "Add a teammate"), (Side.Banned, "Banned", "Add a ban")] {
-                v.col(title, ui.Box { gap: 6.0 }) { mut v =>
-                    words(mut v, "side", title, 12.0, dim())
-                    hero_field(mut v, d, "add", hint, if d.side == side { d.hero_typed } else { "" }, .Fill, { name => .AddHero(name.clone()) }) { move text => .Do(.TypeHero(side, move text)) }
-                    // Up to twenty bans, so two next to each other.
-                    let names: Vec<u64> = []
-                    for i in 0..d.draft.len() { if d.draft[i].side == side { names.push(i) } }
-                    if side == .Banned { names_in_rows(mut v, "names", names.map { i => d.draft[i].name.clone() }, 2, d) { name => .DropPick(name.clone()) } } else {
-                        for i in names {
-                            v.row(d.draft[i].name, ui.Box { gap: 8.0, h: .Fixed(32.0), align: .Center }) { mut v =>
-                                v.col("hero", ui.Box { w: .Fill }) { mut v => words(mut v, "t", d.name(d.draft[i].name), 14.0, ink()) }
-                                if side == .Enemy { choice(mut v, d, "role", "", .PickRole(i), 125.0) }
-                                remove(mut v, "drop", d.name(d.draft[i].name), .DropPick(d.draft[i].name.clone()))
-                            }
-                        }
-                    }
-                }
-            }
-        }
+    let narrow = width < 960.0
+    let left = if narrow { 264.0f32 } else { BOARD }
+    v.row("board", ui.Box { gap: BOARD_GAP }) { mut v =>
+        v.col("picks", ui.Box { w: .Fixed(left), gap: 16.0 }) { mut v => picks_part(d, narrow, mut v) }
+        v.col("answer", ui.Box {}) { mut v => compare_part(d, all, pool, width - left - BOARD_GAP, mut v) }
     }
-    compare_part(d, all, pool, mut v)
     let role = std.text.ascii_lower_str(d.role.label())
     section(mut v, "pool", "Change your $role heroes", "Saved for this role only. With no heroes here, the comparison uses all heroes for the role.") { mut v =>
-        hero_field(mut v, d, "add", "Add a hero", d.pool_typed, .Fixed(240.0), { name => .AddPool(name.clone()) }) { move text => .Do(.TypePool(move text)) }
+        hero_field(mut v, d, false, "Add a hero", d.pool_typed, .Fixed(240.0), { name => .AddPool(name.clone()) }) { move text => .Do(.TypePool(move text)) }
         names_in_rows(mut v, "names", pool, 4, d) { name => .DropPool(name.clone()) }
         let played = if pool.is_empty() { most_played(d.data.records, d.role, heroes) } else { [] }
         if !played.is_empty() { button(mut v, "played", "Use my most played: ${std.text.join(played.map { h => d.name(h) }, ", ")}", false, .MostPlayed) }
@@ -668,16 +660,53 @@ fn heroes_page(d: Desk, mut v: ui.View<Msg>) {
     }
 }
 
+/// The picks and bans, by side.
+fn picks_part(d: Desk, narrow: bool, mut v: ui.View<Msg>) {
+    let small = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(dim()) })
+    v.col("about", ui.Box { gap: 4.0 }) { mut v =>
+        v.row("top", ui.Box { h: .Fixed(26.0), align: .Center, justify: .SpaceBetween }) { mut v =>
+            heading(mut v, "title", "Picks so far")
+            if !d.draft.is_empty() { small_button(mut v, "clear", "Clear all", .ClearPicks) }
+        }
+        v.text_box("keys", "Enter adds the marked hero, Tab goes to the next field. Initials work too, such as qop.", .Fill, .Hug, small)
+        if d.live.open {
+            let now = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(ink()) })
+            let mine = if d.live.mine.is_empty() { "" } else { "You picked ${d.name(d.live.mine)}. " }
+            v.text_box("live", "$mine${if d.live.sent.is_empty() { "Dota has not sent the other picks, so add them here." } else { "Dota fills in the other picks. You can still change them." }}", .Fill, .Hug, now)
+        }
+    }
+    for side in SIDES {
+        let (title, hint) = match side { .Enemy => ("Enemies and their likely roles", "Add an enemy"), .Teammate => ("Teammates", "Add a teammate"), .Banned => ("Banned", "Add a ban") }
+        v.col(side.key(), ui.Box { gap: 6.0 }) { mut v =>
+            words(mut v, "side", title, 12.0, dim())
+            hero_field(mut v, d, true, hint, if d.side == side { d.hero_typed } else { "" }, .Fill, { name => .AddHero(name.clone()) }) { move text => .Do(.TypeHero(side, move text)) }
+            let names: Vec<u64> = []
+            for i in 0..d.draft.len() { if d.draft[i].side == side { names.push(i) } }
+            if side != .Enemy {
+                names_in_rows(mut v, "names", names.map { i => d.draft[i].name.clone() }, if narrow { 1 } else { 2 }, d) { name => .DropPick(name.clone()) }
+                return
+            }
+            for i in names {
+                v.row(d.draft[i].name, ui.Box { gap: 8.0, h: .Fixed(32.0), align: .Center }) { mut v =>
+                    v.col("hero", ui.Box { w: .Fill }) { mut v => words(mut v, "t", d.name(d.draft[i].name), 13.0, ink()) }
+                    choice(mut v, d, "role", "", .PickRole(i), 116.0)
+                    remove(mut v, "drop", d.name(d.draft[i].name), .DropPick(d.draft[i].name.clone()))
+                }
+            }
+        }
+    }
+}
+
 /// Heroes with a cross each, a few next to each other.
 fn names_in_rows(mut v: ui.View<Msg>, key: str, names: [str], across: u64, d: Desk, drop: |str| -> Act) {
     if names.is_empty() { return }
     v.col(key, ui.Box { gap: 2.0 }) { mut v =>
         for row in 0..(names.len() + across - 1) / across {
-            v.row_ix(row, ui.Box { gap: 24.0 }) { mut v =>
+            v.row_ix(row, ui.Box { gap: if across > 2 { 24.0 } else { 12.0 } }) { mut v =>
                 for i in row * across..(row + 1) * across {
                     v.row_ix(i, ui.Box { h: .Fixed(28.0), align: .Center }) { mut v =>
                         if i >= names.len() { return }
-                        v.col("hero", ui.Box { w: .Fill }) { mut v => words(mut v, "t", d.name(names[i]), 14.0, ink()) }
+                        v.col("hero", ui.Box { w: .Fill }) { mut v => words(mut v, "t", d.name(names[i]), 13.0, ink()) }
                         remove(mut v, "drop", d.name(names[i]), drop(names[i]))
                     }
                 }
@@ -691,9 +720,14 @@ const COMPARED: u64 = 30
 /// Estimates this close to the best count as even with it.
 const EVEN: f64 = 0.02
 
-fn compare_part(d: Desk, all: bool, pool: [str], mut v: ui.View<Msg>) {
+fn compare_part(d: Desk, all: bool, pool: [str], width: f32, mut v: ui.View<Msg>) {
     let role = std.text.ascii_lower_str(d.role.label())
-    section(mut v, "compare", if all { "All heroes for $role" } else { "Your $role heroes" }, "From win rates, professional matchups and, after $ENOUGH_GAMES games on a hero, your own results. How well heroes combine is not counted.") { mut v =>
+    let small = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(dim()) })
+    v.col("compare", ui.Box { gap: 10.0 }) { mut v =>
+        v.col("top", ui.Box { gap: 4.0 }) { mut v =>
+            v.row("line", ui.Box { h: .Fixed(26.0), align: .Center }) { mut v => heading(mut v, "title", if all { "All heroes for $role" } else { "Your $role heroes" }) }
+            v.text_box("note", "Compares these heroes with each other; it does not predict the match. From win rates, professional matchups and, after $ENOUGH_GAMES games on a hero, your own results.", .Fill, .Hug, small)
+        }
         let (weak, best): (bool, Option<u64>) = (!all && d.draft.find_index({ p => p.side == .Enemy }) is .Some(_), .None)
         // Columns without anything in them would only push the rest apart.
         let explained = false
@@ -705,27 +739,36 @@ fn compare_part(d: Desk, all: bool, pool: [str], mut v: ui.View<Msg>) {
             if d.judged[i].matchups >= -WORTH_SAYING { weak = false }
             if best is .None { best = .Some(i) } else if best is .Some(b) && d.judged[i].matchups > d.judged[b].matchups { best = .Some(i) }
         }
-        if weak && best is .Some(b) { words(mut v, "weak", "All your heroes are weak into these picks. ${d.judged[b].label} is the least bad. To look outside your heroes, choose All heroes.", 14.0, amber()) }
-        let columns: Vec<Column> = if explained { [label("Hero", 130.0), figure("Estimate", 60.0), wide("Advantages"), wide("Disadvantages"), label("Your results", 100.0)] } else { [label("Hero", 170.0), figure("Estimate", 60.0), label("Your results", 100.0)] }
+        if weak && best is .Some(b) {
+            let warn = v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_REGULAR), color: .Some(amber()) })
+            v.text_box("weak", "All your heroes are weak into these picks. ${d.judged[b].label} is the least bad. To look outside your heroes, choose All heroes.", .Fill, .Hug, warn)
+        }
+        // With little room, the player's own results go below the name.
+        let below = explained && width < 640.0
+        let columns: Vec<Column> = if !explained { [label("Hero", 170.0), figure("Estimate", 60.0), label("Your results", 100.0)] } else if below { [label("Hero", 130.0), figure("Estimate", 56.0), wide("Advantages"), wide("Disadvantages")] } else { [label("Hero", 126.0), figure("Estimate", 54.0), wide("Advantages"), wide("Disadvantages"), label("Your results", 78.0)] }
         v.col_rev("rows", d.rev, ui.Box { w: table_width(columns) }) { mut v =>
             head(mut v, columns)
             for i in 0..std.num.min(d.judged.len(), COMPARED) {
                 let j = d.judged[i].clone()
                 let color = if j.taken { dim() } else { ink() }
+                // Under ENOUGH_GAMES games these are counts, because a percentage would say too much.
+                let own = if j.games == 0 { "No games" } else if j.games < ENOUGH_GAMES { "${j.wins} of ${j.games} won" } else { "${percent(j.wins.to_f64() / j.games.to_f64())} of ${j.games}" }
+                let own_color = if j.games < ENOUGH_GAMES { dim() } else { color }
                 v.col_ix(i, ui.Box {}) { mut v =>
                     if j.taken { if i == 0 || !d.judged[i - 1].taken { group(mut v, "Picked or banned") } } else if i == 0 { group(mut v, if even > 1 { "Best estimates, too close to tell apart" } else { "Best estimate" }) } else if i == even { group(mut v, "Lower estimates") }
                     line(mut v)
                     v.row("cells", ui.Box { gap: COLUMN_GAP, pad: ui.Insets.xy(0.0, 7.0) }) { mut v =>
-                        v.col("hero", ui.Box { w: .Fixed(columns[0].width) }) { mut v => words(mut v, "t", j.label, 14.0, color) }
+                        v.col("hero", ui.Box { w: .Fixed(columns[0].width), gap: 2.0 }) { mut v =>
+                            words(mut v, "t", j.label, 14.0, color)
+                            if below { words(mut v, "own", own, 12.0, own_color) }
+                        }
                         let chance = v.style(ui.Style { font: ui.Font.aligned(14.0, ui.FACE_MEDIUM, .Right), color: .Some(color) })
-                        v.text_box("chance", percent(j.chance), .Fixed(60.0), .Hug, chance)
+                        v.text_box("chance", percent(j.chance), .Fixed(columns[1].width), .Hug, chance)
                         if explained {
                             reasons(mut v, "good", j.good)
                             reasons(mut v, "bad", j.bad)
                         }
-                        // Under ENOUGH_GAMES games these are counts, because a percentage would say too much.
-                        let own = if j.games == 0 { "No games" } else if j.games < ENOUGH_GAMES { "${j.wins} of ${j.games} won" } else { "${percent(j.wins.to_f64() / j.games.to_f64())} of ${j.games}" }
-                        v.col("own", ui.Box { w: .Fixed(100.0) }) { mut v => words(mut v, "t", own, 13.0, if j.games < ENOUGH_GAMES { dim() } else { color }) }
+                        if !below { v.col("own", ui.Box { w: .Fixed(columns[columns.len() - 1].width) }) { mut v => words(mut v, "t", own, 13.0, own_color) } }
                     }
                 }
             }
@@ -733,10 +776,11 @@ fn compare_part(d: Desk, all: bool, pool: [str], mut v: ui.View<Msg>) {
     }
 }
 
+/// The two that weigh most, so that the table can be read while picking.
 fn reasons(mut v: ui.View<Msg>, key: str, texts: [str]) {
     let style = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(ink()) })
     v.col(key, ui.Box { gap: 3.0 }) { mut v =>
-        for i in 0..texts.len() { v.col_ix(i, ui.Box {}) { mut v => v.text_box("t", texts[i], .Fill, .Hug, style) } }
+        for i in 0..std.num.min(texts.len(), 2) { v.col_ix(i, ui.Box {}) { mut v => v.text_box("t", texts[i], .Fill, .Hug, style) } }
     }
 }
 
@@ -778,7 +822,7 @@ fn dota_part(d: Desk, mut v: ui.View<Msg>) {
             .Missing => v.text_box("file", "Dota needs one new file to send updates to dota-pt. No other file is changed.", .Fill, .Hug, warn)
         }
         match d.setup.file {
-            .Ready => button(mut v, "remove", "Remove the setup file", false, .RemoveGsi)
+            .Ready => small_button(mut v, "remove", "Remove the setup file", .RemoveGsi)
             .Old => button(mut v, "write", "Update the file", true, .WriteGsi)
             .Missing => button(mut v, "write", "Add the file", true, .WriteGsi)
         }

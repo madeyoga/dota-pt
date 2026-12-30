@@ -16,7 +16,13 @@ pub shareable extern service TraySys {
 }
 
 @derive(Copy, Eq, Show)
-pub enum Choice { Open(Page), ToggleOverlay, Quit }
+pub enum Choice {
+    Open(Page)
+    /// A double-click, which names no page.
+    OpenAny
+    ToggleOverlay
+    Quit
+}
 
 /// What the player chose in the tray since the last call. The numbers are the ones in `tray.c`.
 pub fn tray_choice() -> Option<Choice> needs { TraySys } {
@@ -27,6 +33,7 @@ pub fn tray_choice() -> Option<Choice> needs { TraySys } {
         4 => .Some(.Open(.Settings))
         5 => .Some(.ToggleOverlay)
         6 => .Some(.Quit)
+        7 => .Some(.OpenAny)
         _ => .None
     }
 }

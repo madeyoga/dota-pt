@@ -5,7 +5,7 @@
 #include <stdio.h>
 
 // The same numbers as in tray.blood.
-enum { NOTHING, OPEN_WINDOW, OPEN_REVIEW, OPEN_HEROES, OPEN_SETTINGS, TOGGLE_OVERLAY, QUIT };
+enum { NOTHING, OPEN_WINDOW, OPEN_REVIEW, OPEN_HEROES, OPEN_SETTINGS, TOGGLE_OVERLAY, QUIT, OPEN_ANY };
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -126,7 +126,7 @@ static BOOL CALLBACK raise_ours(HWND at, LPARAM unused) {
 
 static LRESULT CALLBACK on_message(HWND at, UINT message, WPARAM w, LPARAM l) {
     if (message == WM_ICON) {
-        if (l == WM_LBUTTONDBLCLK) choose(OPEN_WINDOW);
+        if (l == WM_LBUTTONDBLCLK) choose(OPEN_ANY);
         if (l == WM_RBUTTONUP) show_menu();
         return 0;
     }

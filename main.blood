@@ -15,6 +15,8 @@ struct App {
     config: str
     /// Folders Steam may be in.
     steam: Vec<str>
+    /// How many times the open window was refreshed. It takes a moment to appear.
+    shown: u64 = 0
     /// How many background jobs had ended at the last look.
     ended: u64 = 0
     /// The text shown when pointing at the tray icon.
@@ -27,6 +29,8 @@ struct Hud {
     last_hits: Option<i64> = .None
     rates: Option<(i64, i64)> = .None
     net_worth: Option<i64> = .None
+    /// Heroes are being picked.
+    picking: bool = false
     timers: Timers
     plan: Plan
     usual: Option<Role>
@@ -95,7 +99,7 @@ fn draw(h: Hud, mut v: ui.View<Msg>) {
     let .Playing(c) = h.status else {
         v.col("window", ui.Box { h: .Fill }) { mut v =>
             v.col("idle", ui.Box { w: .Hug, style: panel, pad: ui.Insets.xy(10.0, PAD) }) { mut v =>
-                say_line(mut v, "why", if h.status is .NoMatch { "No match" } else { "Waiting for Dota" }, 15.0, ui.FACE_REGULAR, soft())
+                say_line(mut v, "why", if h.status is .NoData { "Waiting for Dota" } else if h.picking { "Picking heroes" } else { "No match" }, 15.0, ui.FACE_REGULAR, soft())
             }
         }
         return
@@ -173,12 +177,16 @@ priv fn against(mut v: ui.View<Msg>, s: Score, live: bool) {
     }
 }
 
+/// How many refreshes a new window needs before typing can go to a field.
+const SETTLED: u64 = 3
+
 /// Copies what Dota sent and what the background job says, and does what was chosen in the tray.
 /// Returns whether to quit.
 fn refresh(mut a: App, feed: std.sync.Shared<std.sync.Mutex<Feed>>, jobs: std.sync.Shared<std.sync.Mutex<Jobs>>) -> bool needs { std.sys.Clock, std.sys.Fs, TraySys } {
     let now = std.sys.Clock.now()
     let was = a.hud.status
-    let (line, open) = std.sync.Shared.with_mutex(feed, { mut f =>
+    a.shown = if a.desk.open { a.shown + 1 } else { 0 }
+    let (line, open, draft) = std.sync.Shared.with_mutex(feed, { mut f =>
         a.hud.status = f.state.status(now)
         if a.hud.hero != f.state.hero { a.hud.hero = f.state.hero.clone() }
         a.hud.last_hits = f.state.last_hits
@@ -186,8 +194,12 @@ fn refresh(mut a: App, feed: std.sync.Shared<std.sync.Mutex<Feed>>, jobs: std.sy
         a.hud.net_worth = f.state.net_worth
         let open = f.open
         f.open = false
-        (if f.trouble.is_empty() { f.line.clone() } else { "${f.line}\n${f.trouble}" }, open)
+        a.hud.picking = f.state.draft.picking
+        let lines: Vec<str> = [f.line.clone(), f.state.draft.said(), f.trouble.clone()]
+        lines.retain { x => !x.is_empty() }
+        (std.text.join(lines, "\n"), open, if f.state.draft == a.desk.live { Option<Draft>.None } else { Option<Draft>.Some(f.state.draft.clone()) })
     })
+    if draft is .Some(live) { a.desk.follow(live) }
     let (busy, job, job_line, ended) = std.sync.Shared.with_mutex(jobs, { j => (j.busy || j.want is .Some(_), j.job, j.line.clone(), j.ended) })
     if a.desk.dota_line != line || a.desk.job_line != job_line || a.desk.busy != busy {
         a.desk.dota_line = move line
@@ -203,20 +215,24 @@ fn refresh(mut a: App, feed: std.sync.Shared<std.sync.Mutex<Feed>>, jobs: std.sy
     }
     // A match that just ended belongs in the history.
     if a.desk.open && was is .Playing(_) && a.hud.status is .NoMatch { a.desk.load(); a.desk.build() }
-    let tip = match a.hud.status { .NoData => "dota-pt: no data from Dota", .NoMatch => "dota-pt: connected, no match", .Playing(_) => "dota-pt: in a match" }
+    let tip = match a.hud.status { .NoData => "dota-pt: no data from Dota", .NoMatch => if a.hud.picking { "dota-pt: picking heroes" } else { "dota-pt: connected, no match" }, .Playing(_) => "dota-pt: in a match" }
     if tip != a.tip { TraySys.tip(tip); a.tip = move tip }
     a.desk.tick(now)
-    if open {
-        let page = if a.desk.open { a.desk.page } else { Page.History }
-        show(mut a, page)
-    }
+    if open { show_any(mut a) }
     match tray_choice() {
+        .Some(.OpenAny) => show_any(mut a)
         .Some(.Open(page)) => show(mut a, page)
         .Some(.ToggleOverlay) => toggle_overlay(mut a)
         .Some(.Quit) => return true
         .None => {}
     }
     false
+}
+
+/// Opens the window without a page in mind: the comparison while heroes are being picked.
+fn show_any(mut a: App) needs { std.sys.Clock, std.sys.Fs, TraySys } {
+    let page = if a.hud.picking { Page.Heroes } else if a.desk.open { a.desk.page } else { Page.History }
+    show(mut a, page)
 }
 
 /// Opens the window on a page, or brings the open one to the front.
@@ -323,6 +339,8 @@ fn run(move app: App, listener: std.os.Fd) needs { std.sys.Env, std.sys.Fs, std.
                         if grant(mut a, wish, feed, jobs) { cmds.quit() }
                     }
                 }
+                // A window that is still opening has no field to go to.
+                if a.shown > SETTLED && a.desk.focus is .Some(side) { cmds.focus(field_id(side)); a.desk.focus = .None }
             },
         ) {}
         std.sync.Shared.with_mutex(feed, { mut f => f.closing = true })

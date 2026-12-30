@@ -139,10 +139,21 @@ to read up to 5 recent replays it has not read yet. Run it again to add more.
 
 ### Hero comparison
 
-Type in the picks you see. dota-pt never reads the draft or looks up other players. Save a
-list of heroes for each role on the same page.
+When a hero selection starts, the board empties and the page opens in the window, without
+taking you out of Dota. A double-click on the tray icon goes straight to it. Type the picks you
+see: part of a name or its initials, such as `qop`, then Enter. Tab goes to the next field.
 
-The percentage is an estimate from three things:
+Dota always tells dota-pt your own hero. Whether it sends the other picks while you play is not
+certain: other apps report that All Pick leaves them out. Picks that do arrive are filled in,
+and the Settings page says what Dota sent in the last hero selection. dota-pt never reads the
+screen or looks up other players.
+
+The roles of the enemies are guessed together, from the lanes each hero is seen in. The one in
+your lane weighs in the reasons, so correct a role when you know better.
+
+Save a list of heroes for each role on the same page. The percentage compares your heroes with
+each other, from the three things below. It does not predict the match: how strong the other
+picks are on their own is left out, because it is the same for each of your heroes.
 
 - Win rates at the rank you choose, from public matches. Divine and Immortal count as one.
 - Matchups from professional matches of the last year, moved toward even when there are few
@@ -178,6 +189,7 @@ The top of the Settings page says what Dota sends:
 | `Waiting for Dota` | `Rejected an update: ...` | Dota is sending, but the app refused it for the reason shown |
 | No `CS` or `GPM` | `No last hits, GPM or XPM: ...` | The rest of that line says why, such as watching a match |
 | `No match` | `Receiving updates from Dota: ...` | Connected, but no match is running |
+| `Picking heroes` | `Receiving updates from Dota: hero selection` | The timers start with the match |
 
 ## When it does not start
 

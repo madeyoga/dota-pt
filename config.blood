@@ -119,6 +119,7 @@ pub fn gsi_file(s: Settings) -> str {
         "items"    "1"
         "abilities" "1"
         "minimap"  "1"
+        "draft"    "1"
     }
 }
 "#.replace("PORT", "${s.port}").replace("TOKEN", s.token)
