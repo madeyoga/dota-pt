@@ -1,0 +1,16 @@
+[workspace]
+resolver = "3"
+members = ["crates/core", "crates/overlay"]
+default-members = ["crates/overlay"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[profile.dev]
+# Line numbers in backtraces without full debug info, which is most of target/.
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
