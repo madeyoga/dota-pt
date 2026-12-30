@@ -10,6 +10,7 @@ struct Hud {
     hero: str = ""
     last_hits: Option<i64> = .None
     rates: Option<(i64, i64)> = .None
+    net_worth: Option<i64> = .None
     timers: Timers
     plan: Plan
     usual: Option<Role>
@@ -38,7 +39,7 @@ fn fit(mut h: Hud) {
         for text in p.points { wide = std.num.max(wide, text.len().to_f32() * 8.0 + 24.0) }
     }
     let plan = if points == 0 { 0.0f32 } else { points.to_f32() * LINE + PAD * 3.0 }
-    h.size = ui.Size.new(wide, TOP + (most + 2).to_f32() * LINE + plan)
+    h.size = ui.Size.new(wide, TOP + (most + 3).to_f32() * LINE + plan)
 }
 
 fn declare_window(h: Hud, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
@@ -83,7 +84,13 @@ fn draw(h: Hud, mut v: ui.View<Msg>) {
                     let behind = goal is .Some(want) && have < want.0
                     pair(mut v, lines.len(), "CS", count, if !live { gray() } else if behind { amber() } else { white() })
                 }
-                if h.rates is .Some(rates) { pair(mut v, lines.len() + 1, "GPM/XPM", "${rates.0}/${rates.1}", if live { white() } else { gray() }) }
+                if h.net_worth is .Some(have) {
+                    let goal = if role is .Some(r) { at_time(immortal(r).net_worth, c.seconds) } else { Option<i64>.None }
+                    let count = if goal is .Some(want) { "${short_gold(have)}/${short_gold(want)}" } else { short_gold(have) }
+                    let behind = goal is .Some(want) && have < want
+                    pair(mut v, lines.len() + 1, "NW", count, if !live { gray() } else if behind { amber() } else { white() })
+                }
+                if h.rates is .Some(rates) { pair(mut v, lines.len() + 2, "GPM/XPM", "${rates.0}/${rates.1}", if live { white() } else { gray() }) }
             }
         }
         if h.status is .Playing(c) && role is .Some(r) && h.plan.phase_at(r, c.seconds) is .Some(at) {
@@ -141,6 +148,7 @@ fn run(settings: Settings, move hud: Hud, matches: str, recording: str, listener
                     if h.hero != f.state.hero { h.hero = f.state.hero.clone() }
                     h.last_hits = f.state.last_hits
                     h.rates = f.state.rates
+                    h.net_worth = f.state.net_worth
                 })
             },
         ) {}
@@ -196,7 +204,7 @@ pub fn main() -> u8 {
                 remove_setup(mut settings, config, steam)?
                 return 0
             }
-            let plan = parse_plan(load_or_create(std.path.join(dir, "plan.toml"), DEFAULT_PLAN)?)?
+            let plan = load_plan(std.path.join(dir, "plan.toml"))?
             if task is .Import {
                 if !ask_friend_id(mut settings, config, steam)? { return 0 }
                 import_matches(settings.friend_id, matches, patches)?

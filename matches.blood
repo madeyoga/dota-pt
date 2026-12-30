@@ -133,8 +133,21 @@ pub fn goal_at(p: Plan, records: [MatchRecord], role: Role, hero: str, now: i64)
     if goal_range_at(p, records, role, hero, now) is .Some(goal) { .Some(goal.0) } else { .None }
 }
 
-/// The least and the best last hits to aim for at `now`, on straight lines between the goals.
-/// `.None` after the last one. The player's own average can raise a goal, never lower it.
+/// The value at `now` in a list with one number per minute, on straight lines between them.
+/// `.None` before the start and after the end.
+pub fn at_time(per_minute: [i64], now: i64) -> Option<i64> {
+    if now < 0 || now > (per_minute.len().to_i64() - 1) * 60 { return .None }
+    let minute = (now / 60).to_u64()
+    if now % 60 == 0 { return .Some(per_minute[minute]) }
+    .Some(per_minute[minute] + (per_minute[minute + 1] - per_minute[minute]) * (now % 60) / 60)
+}
+
+/// How long the goal takes to move from the last one in the plan to the Immortal average.
+const JOIN: i64 = 300
+
+/// The least and the best last hits to aim for at `now`. The goals in the plan come first, on
+/// straight lines between them, and the player's own average can raise those but never lower them.
+/// After the last one, or without any, the goal is the Immortal average for the role.
 pub fn goal_range_at(p: Plan, records: [MatchRecord], role: Role, hero: str, now: i64) -> Option<(i64, i64)> {
     let for_hero = false
     for g in p.goals { if g.role == role && !hero.is_empty() && g.hero == hero { for_hero = true } }
@@ -156,7 +169,19 @@ pub fn goal_range_at(p: Plan, records: [MatchRecord], role: Role, hero: str, now
     }
     if now < 0 { return .None }
     if now == from_time && now > 0 { return .Some((from_least, from_best)) }
-    let .Some(next) = to else { return .None }
+    let .Some(next) = to else {
+        let average = immortal(role).last_hits
+        if from_time == 0 {
+            let .Some(count) = at_time(average, now) else { return .None }
+            return .Some((count, count))
+        }
+        // The goal never drops when the plan asked for more than the average.
+        let joined = std.num.min(now, from_time + JOIN)
+        let .Some(there) = at_time(average, std.num.max(now, from_time + JOIN)) else { return .None }
+        let top = std.num.max(there, from_least)
+        let count = from_least + (top - from_least) * (joined - from_time) / JOIN
+        return .Some((count, count))
+    }
     let (done, all) = (now - from_time, next.0 - from_time)
     .Some((from_least + (next.1 - from_least) * done / all, from_best + (next.2 - from_best) * done / all))
 }

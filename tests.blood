@@ -254,16 +254,61 @@ test "a hero's role wins over the usual one" {
 
 test "every role has goals by default" {
     let p = parse_plan(DEFAULT_PLAN)?
-    for role in ROLES { assert goal_at(p, [], role, "", 300) is .Some }
-    assert goal_at(p, [], .Mid, "", 0) == Option<i64>.Some(0)
-    assert goal_at(p, [], .Mid, "", 150) == Option<i64>.Some(12)
-    assert goal_at(p, [], .Mid, "", 300) == Option<i64>.Some(25)
-    assert goal_at(p, [], .Mid, "", 450) == Option<i64>.Some(37)
-    assert goal_range_at(p, [], .Mid, "", 450) == Option<(i64, i64)>.Some((37, 62))
-    assert goal_range_at(p, [], .Mid, "", 600) == Option<(i64, i64)>.Some((50, 100))
-    assert goal_at(p, [], .Mid, "", 900) == Option<i64>.Some(125)
-    assert goal_at(p, [], .Mid, "", 1200) == Option<i64>.Some(200)
-    assert goal_at(p, [], .Mid, "", 1201) is .None && goal_at(p, [], .Mid, "", -30) is .None
+    for role in ROLES {
+        assert goal_at(p, [], role, "", 300) is .Some && immortal(role).last_hits.len() == immortal(role).net_worth.len()
+        // An average that fell would make the goal fall during a match.
+        for i in 1..immortal(role).last_hits.len() { assert immortal(role).last_hits[i] >= immortal(role).last_hits[i - 1] && immortal(role).net_worth[i] >= immortal(role).net_worth[i - 1] }
+    }
+    // Mid has no goals in the plan, so it follows the average all match.
+    let mid = immortal(.Mid).last_hits
+    assert goal_range_at(p, [], .Mid, "", 600) == Option<(i64, i64)>.Some((mid[10], mid[10]))
+    assert goal_at(p, [], .Mid, "", 1800) == Option<i64>.Some(mid[30])
+    assert goal_at(p, [], .Mid, "", 630) == Option<i64>.Some(mid[10] + (mid[11] - mid[10]) / 2)
+    assert goal_at(p, [], .Mid, "", -30) is .None && goal_at(p, [], .Mid, "", 100 * 60) is .None
+}
+
+test "carry goals come from the plan and continue with the average" {
+    let p = parse_plan(DEFAULT_PLAN)?
+    assert goal_at(p, [], .Carry, "", 0) == Option<i64>.Some(0)
+    assert goal_at(p, [], .Carry, "", 300) == Option<i64>.Some(25)
+    assert goal_range_at(p, [], .Carry, "", 450) == Option<(i64, i64)>.Some((37, 62))
+    assert goal_range_at(p, [], .Carry, "", 600) == Option<(i64, i64)>.Some((50, 100))
+    assert goal_at(p, [], .Carry, "", 1200) == Option<i64>.Some(200)
+    assert goal_at(p, [], .Carry, "", 1500) == Option<i64>.Some(immortal(.Carry).last_hits[25])
+    let before = 0i64
+    for now in 0i64..2700 {
+        let goal = goal_at(p, [], .Carry, "", now) ?? -1
+        assert goal >= before
+        before = goal
+    }
+    // A plan far above the average keeps its last goal until the average gets there.
+    let high = parse_plan("[[goal]]\nrole = \"mid\"\nlast_hits = { 20 = 200 }\n")?
+    assert goal_at(high, [], .Mid, "", 1201) == Option<i64>.Some(200) && goal_at(high, [], .Mid, "", 1500) == Option<i64>.Some(200)
+}
+
+test "offers to replace only the old starting goals" {
+    let mine = "[[goal]]\nrole = \"mid\"\nhero = \"axe\"\nlast_hits = { 10 = 70 }\n"
+    let old = "$mine\n[[goal]]\nrole = \"mid\"\nlast_hits = { 5 = 24, 10 = 50, 15 = 80, 20 = 115 }\n[[goal]]\nrole = \"carry\"\nlast_hits = { 5 = 22, 10 = 50, 15 = 85, 20 = 125 }\n"
+    assert without_old_goals(DEFAULT_PLAN) is .None && without_old_goals(mine) is .None
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        write_whole("/cfg/plan.toml", old.replace("\n", "\r\n"))?
+        std.sys.Stdio.Capture.feed_text("n\ny\n")
+        assert goal_at(load_plan("/cfg/plan.toml")?, [], .Mid, "", 600) == Option<i64>.Some(50)
+        let p = load_plan("/cfg/plan.toml")?
+        assert goal_at(p, [], .Mid, "", 600) == Option<i64>.Some(immortal(.Mid).last_hits[10])
+        assert goal_at(p, [], .Mid, "axe", 600) == Option<i64>.Some(70) && goal_at(p, [], .Carry, "", 1200) == Option<i64>.Some(200)
+    }
+}
+
+test "works out net worth from gold and items" {
+    let items = r#""slot0":{"name":"item_blink"},"slot1":{"name":"empty"},"stash0":{"name":"item_recipe_wraith_band"},"teleport0":{"name":"item_tpscroll","charges":2},"neutral0":{"name":"item_weighted_dice"}"#
+    // 500 gold, a 2,250 dagger, a 210 recipe and two scrolls.
+    assert net_worth("{\"player\":{\"gold\":500},\"items\":{$items}}") == Option<i64>.Some(3160)
+    assert net_worth("{\"player\":{\"gold\":500},\"items\":{$items},\"hero\":{\"aghanims_shard\":true,\"aghanims_scepter\":true}}") == Option<i64>.Some(3160 + 1400 + 5800)
+    // Dota also sets the flag for a carried scepter, which is counted once.
+    assert net_worth(r#"{"player":{"gold":0},"items":{"slot0":{"name":"item_ultimate_scepter"}},"hero":{"aghanims_scepter":true}}"#) == Option<i64>.Some(4200)
+    assert net_worth(r#"{"player":{"team2":{}},"items":{}}"#) is .None && net_worth(r#"{"player":{"gold":5}}"#) is .None
+    assert short_gold(950) == "950" && short_gold(8199) == "8.1k" && short_gold(12345) == "12.3k"
 }
 
 test "a goal for one hero is used for that hero only" {
@@ -335,7 +380,7 @@ test "keeps a match across a restart and skips damaged files" {
 }
 
 test "personal goals follow the last ten matches in a role" {
-    let p = parse_plan(DEFAULT_PLAN)?
+    let p = parse_plan("[[goal]]\nrole = \"mid\"\nlast_hits = { 10 = [50, 100] }\n")?
     let records: Vec<MatchRecord> = []
     for i in 0u64..12 {
         // The newest ten have 40, the two older ones would raise the average.

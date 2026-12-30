@@ -86,13 +86,21 @@ Change it with `.\dota-pt.exe --role carry`, or list a hero under `[heroes]` in
 
 - **Game plan:** each phase in `plan.toml` belongs to a role and shows its points for a
   few seconds when it starts. The file comes with an example for mid.
-- **Last hits:** `CS 26/30` means 26 now and 30 needed by now to stay on course for the
-  next goal. It is amber while behind. A goal can be a range: `CS 60/50-100` means at least
-  50 and ideally 100. The numbers in the file are the minimum. After 5 saved matches in a
-  role, a goal rises to your own recent average plus 5% when that is higher.
+- **CS:** `96/119` means 96 last hits now, and 119 as the goal for this moment. It is amber
+  while behind.
+- **NW:** your net worth and the goal for this moment, such as `8.1k/8.8k`.
 - **GPM/XPM:** your gold and experience per minute so far.
 
-Last hits, goals, GPM and XPM show only in matches you play, not in ones you watch.
+The goals are the average of Immortal players in your role at that moment, stored in the
+app. To use last-hit goals of your own, add them for a role in `plan.toml`, as the example
+for carry does. A goal can be a range: `60/50-100` means at least 50 and ideally 100. After
+5 saved matches in a role, your own goals rise to your recent average plus 5% when that is
+higher. After your last goal, it continues with the Immortal average.
+
+Dota sends net worth only to spectators, so dota-pt adds up your gold and the cost of your
+items. It misses items on the courier and a used Moon Shard.
+
+These lines show only in matches you play, not in ones you watch.
 
 Games without a match ID, such as local bot games, and custom games are not saved.
 
