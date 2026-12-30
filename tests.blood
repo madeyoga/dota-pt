@@ -11,11 +11,11 @@ test "follows the match clock" {
     assert s.status(0) == Status.NoData
     s.update(update("DOTA_GAMERULES_STATE_PRE_GAME", -90, false), 1)
     let .Playing(before) = s.status(1) else { fail std.NotFound {} }
-    assert before.text() == "-1:30"
+    assert time_text(before.seconds) == "-1:30"
     s.update(update(PLAYING, 605, true), 2)
     let .Playing(paused) = s.status(2) else { fail std.NotFound {} }
     assert paused == MatchClock { seconds: 605, paused: true }
-    assert paused.text() == "10:05"
+    assert time_text(paused.seconds) == "10:05"
 }
 
 test "tells no match apart from no data" {
@@ -162,5 +162,69 @@ test "offers another port when the first is taken" {
         defer std.sys.Net.close_quiet(move fd)
         assert s.port != port && std.sys.Net.local_port(fd)? == s.port
         assert parse_settings(std.sys.Fs.read_text(CFG)?)?.port == s.port
+    }
+}
+
+/// The lines at a match time, as `name left` with `!` once the color changes.
+priv fn shown(ts: Timers, at: str) -> str {
+    let now = parse_time(at) ?? 0
+    std.text.join(ts.lines(now).map { l => "${l.name} ${time_text(l.left)}${if l.soon { "!" } else { "" }}" }, ", ")
+}
+
+test "shows the right rune and shrine through a match" {
+    let ts = parse_timers(DEFAULT_TIMERS)?
+    let expected = [
+        ("-1:30", "Bounty 1:30, Wisdom 8:30")
+        ("-0:15", "Bounty 0:15!, Wisdom 7:15")
+        ("0:00", "Bounty 0:00!, Wisdom 7:00")
+        ("0:01", "Water 1:59, Wisdom 6:59")
+        ("1:44", "Water 0:16, Wisdom 5:16")
+        ("2:01", "Water + Bounty 1:59, Wisdom 4:59")
+        ("4:01", "Power 1:59, Wisdom 2:59")
+        ("6:01", "Power + Bounty 1:59, Wisdom 0:59")
+        ("7:00", "Power + Bounty 1:00, Wisdom 0:00!")
+        ("7:01", "Power + Bounty 0:59, Wisdom 6:59")
+        ("61:30", "Power 0:30, Wisdom 1:30")
+    ]
+    for (at, want) in expected { std.test.assert_eq(at, shown(ts, at), want) }
+}
+
+test "timers follow the match clock through a pause and a reconnect" {
+    let ts = parse_timers(DEFAULT_TIMERS)?
+    let s = MatchState {}
+    let sec: u64 = 1_000_000_000
+    // Clock and paused for each update, one second apart: running, paused, running again.
+    for (i, seconds, paused, left) in [(1u64, 350i64, false, 10i64), (2, 351, true, 9), (3, 351, true, 9), (4, 351, true, 9), (5, 352, false, 8)] {
+        s.update(update(PLAYING, seconds, paused), i * sec)
+        let .Playing(c) = s.status(i * sec) else { fail std.NotFound {} }
+        assert c.paused == paused && ts.lines(c.seconds)[0].left == left
+    }
+    // Nothing while disconnected, then straight to the right time.
+    assert s.status(60 * sec) == Status.NoData
+    s.update(update(PLAYING, 420, false), 61 * sec)
+    let .Playing(c) = s.status(61 * sec) else { fail std.NotFound {} }
+    assert ts.lines(c.seconds)[1] == Line { name: "Wisdom", left: 0, soon: true }
+}
+
+test "shows a player's own reminder only near its time" {
+    let ts = parse_timers("[[timer]]\nname = \"Clear wave\"\nfirst = \"5:30\"\nshow = \"0:20\"\n")?
+    assert shown(ts, "5:09") == ""
+    assert shown(ts, "5:10") == "Clear wave 0:20"
+    assert shown(ts, "5:30") == "Clear wave 0:00!"
+    assert shown(ts, "5:31") == ""
+}
+
+test "refuses timers it cannot follow" {
+    for bad in ["[[timer]]\nfirst = \"1:00\"", "[[timer]]\nname = \"a\"", "[[timer]]\nname = \"a\"\nfirst = \"1:75\"", "[[timer]]\nname = \"a\"\nfirst = 6", "[[timer]]\nname = \"a\"\nfirst = \"1:00\"\nevery = \"-1:00\"", "warn = \"x\""] {
+        let refused = try { let _ = parse_timers(bad)?; false } catch { BadSettings { .. } => true }
+        assert refused
+    }
+}
+
+test "keeps edited timers" {
+    provide { std.sys.MemFs } {
+        assert load_timers("/cfg/timers.toml")?.list.len() == 4
+        write_whole("/cfg/timers.toml", "[[timer]]\nname = \"a\"\nfirst = \"1:00\"\n")?
+        assert load_timers("/cfg/timers.toml")?.list.len() == 1
     }
 }

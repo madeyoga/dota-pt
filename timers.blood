@@ -1,0 +1,166 @@
+/// Map timings and the player's own reminders. Works out what to show from the match clock alone.
+namespace dota_pt
+
+/// Something that happens at a fixed match time. All times are in seconds.
+pub struct Timer {
+    /// Timers with the same row share one line, which shows whichever comes next.
+    row: str
+    name: str
+    first: i64
+    /// Zero when it happens only once.
+    every: i64 = 0
+    last: Option<i64> = .None
+    /// How long before the time to start showing it. `.None` shows it from the start.
+    show: Option<i64> = .None
+}
+
+pub struct Timers {
+    list: Vec<Timer>
+    /// How long before a timing its line changes color.
+    warn: i64 = 15
+}
+
+@derive(Eq, Show)
+pub struct Line { name: str, left: i64, soon: bool }
+
+/// The next time `t` happens, at `now` or later.
+pub fn Timer.next(t: Timer, now: i64) -> Option<i64> {
+    if now <= t.first { return .Some(t.first) }
+    if t.every == 0 { return .None }
+    let due = t.first + (now - t.first + t.every - 1) / t.every * t.every
+    if t.last is .Some(last) && due > last { .None } else { .Some(due) }
+}
+
+/// What to show at `now`, one line per row, in the order the rows first appear.
+pub fn Timers.lines(ts: Timers, now: i64) -> Vec<Line> {
+    let rows: Vec<str> = []
+    let out: Vec<Line> = []
+    for t in ts.list {
+        let .Some(due) = t.next(now) else { continue }
+        let left = due - now
+        if t.show is .Some(show) && left > show { continue }
+        let line = Line { name: t.name.clone(), left, soon: left <= ts.warn }
+        let at: u64 = 0
+        while at < rows.len() && rows[at] != t.row { at = at + 1 }
+        if at == rows.len() {
+            rows.push(t.row.clone())
+            out.push(move line)
+        } else if left < out[at].left {
+            out[at] = move line
+        } else if left == out[at].left {
+            out[at].name.push(" + ${t.name}")
+        }
+    }
+    out
+}
+
+/// The longest name and the most lines shown at once in the first two hours, to size the window.
+pub fn Timers.extent(ts: Timers) -> (u64, u64) {
+    let longest: u64 = 0
+    let most: u64 = 0
+    for now in -90i64..7200 {
+        let lines = ts.lines(now)
+        most = std.num.max(most, lines.len())
+        for l in lines { longest = std.num.max(longest, l.name.len()) }
+    }
+    (longest, most)
+}
+
+pub const DEFAULT_TIMERS: str = r#"# Timings shown under the clock. Restart dota-pt after a change.
+# The map timings below match Dota patch 7.42a.
+#
+# row    timers with the same row share one line, which shows whichever is next
+# first  match time as minutes:seconds
+# every  repeat after this long; leave it out for something that happens once
+# last   stop repeating after this match time
+# show   only show it this long before; leave it out to show it all the time
+
+# Lines change color this long before their time.
+warn = "0:15"
+
+[[timer]]
+row = "Rune"
+name = "Water"
+first = "2:00"
+every = "2:00"
+last = "4:00"
+
+[[timer]]
+row = "Rune"
+name = "Power"
+first = "6:00"
+every = "2:00"
+
+[[timer]]
+row = "Rune"
+name = "Bounty"
+first = "0:00"
+every = "4:00"
+
+[[timer]]
+row = "Wisdom"
+name = "Wisdom"
+first = "7:00"
+every = "7:00"
+
+# Your own reminders work the same way. Remove the # signs to use this one:
+# [[timer]]
+# name = "Clear wave for rune"
+# first = "5:30"
+# show = "0:20"
+"#
+
+pub fn parse_timers(text: str) -> Timers fails { BadSettings } {
+    let doc = toml.parse(text) catch { e => fail BadSettings { why: "timers.toml line ${e.line}: ${e.msg}" } }
+    let out = Timers { list: [] }
+    if time_of(doc, "warn")? is .Some(w) { out.warn = w }
+    for t in doc.get_array("timer") ?? [] {
+        let name = t.get_str("name") ?? ""
+        if name.is_empty() { fail BadSettings { why: "timers.toml: every timer needs a name" } }
+        let .Some(first) = time_of(t, "first")? else { fail BadSettings { why: "timers.toml: $name needs a first time" } }
+        let every = time_of(t, "every")? ?? 0
+        if every < 0 { fail BadSettings { why: "timers.toml: $name has a negative repeat time" } }
+        out.list.push(Timer {
+            row: t.get_str("row") ?? name.clone()
+            name
+            first
+            every
+            last: time_of(t, "last")?
+            show: time_of(t, "show")?
+        })
+    }
+    out
+}
+
+/// Reads the timers, creating the file with the map timings on the first run.
+pub fn load_timers(path: str) -> Timers needs { std.sys.Fs } fails { BadSettings, std.sys.IoError } {
+    if !std.sys.Fs.exists(path)? { write_whole(path, DEFAULT_TIMERS)? }
+    let text = std.sys.Fs.read_text(path) catch {
+        std.Malformed { .. } => fail BadSettings { why: "timers.toml is not valid UTF-8" }
+        _ => ?
+    }
+    parse_timers(text)?
+}
+
+priv fn time_of(table: toml.Value, key: str) -> Option<i64> fails { BadSettings } {
+    if table.get(key) is .None { return .None }
+    let text = table.get_str(key) ?? ""
+    let .Some(seconds) = parse_time(text) else {
+        fail BadSettings { why: "timers.toml: $key must be a time such as \"6:00\"" }
+    }
+    .Some(seconds)
+}
+
+/// Seconds in a time such as `6:00` or `-0:30`.
+pub fn parse_time(text: str) -> Option<i64> {
+    let negative = text.starts_with("-")
+    let start: u64 = if negative { 1 } else { 0 }
+    let digits = text[start..text.len()].clone()
+    let parts = digits.split(":")
+    if parts.len() != 2 || parts[1].len() != 2 { return .None }
+    let minutes = std.num.parse_u64(parts[0]) catch { std.Malformed { .. } | std.Overflow { .. } => return .None }
+    let seconds = std.num.parse_u64(parts[1]) catch { std.Malformed { .. } | std.Overflow { .. } => return .None }
+    if minutes > 999 || seconds > 59 { return .None }
+    let total = (minutes * 60 + seconds).to_i64()
+    .Some(if negative { -total } else { total })
+}

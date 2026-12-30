@@ -4,8 +4,9 @@ A quiet Dota 2 overlay for training habits, written in
 [Blood](https://github.com/anomalyco/blood). The plan is in
 [issue #1](https://github.com/madeyoga/dota-pt/issues/1).
 
-So far it shows the live match clock in a small transparent window that stays
-above the game, lets clicks through and never takes focus.
+So far it shows the live match clock, with countdowns to the next rune and the
+next Wisdom Shrine, in a small transparent window that stays above the game, lets
+clicks through and never takes focus.
 
 ## Build it on Windows
 
@@ -51,6 +52,22 @@ The clock dims while the game is paused. Stop the app with Ctrl+C in the termina
 
 The settings are in `%APPDATA%\dota-pt\config.toml`: the port, the token Dota sends
 with each update, and the overlay position.
+
+## Timers and your own reminders
+
+The timings are in `timers.toml`, next to `config.toml`. A line changes color 15
+seconds before its time. When a patch moves a rune, edit the file; no new build is
+needed. Your own reminders go in the same file:
+
+```toml
+[[timer]]
+name = "Clear wave for rune"
+first = "5:30"
+show = "0:20"
+```
+
+This shows from 5:10 to 5:30. The file explains the other options. Restart dota-pt
+after a change.
 
 ## When there is no clock
 

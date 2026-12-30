@@ -27,10 +27,10 @@ pub struct Update.Map {
 @derive(Copy, Eq, Show)
 pub struct MatchClock { seconds: i64, paused: bool }
 
-/// The clock as the game shows it, such as `-1:30` or `10:05`.
-pub fn MatchClock.text(c: MatchClock) -> str {
-    let sign = if c.seconds < 0 { "-" } else { "" }
-    let total = if c.seconds < 0 { -c.seconds } else { c.seconds }
+/// A time as the game shows it, such as `-1:30` or `10:05`.
+pub fn time_text(seconds: i64) -> str {
+    let sign = if seconds < 0 { "-" } else { "" }
+    let total = if seconds < 0 { -seconds } else { seconds }
     let secs = total % 60
     let pad = if secs < 10 { "0" } else { "" }
     "$sign${total / 60}:$pad$secs"
