@@ -133,44 +133,6 @@ last_hits = { 5 = 25, 10 = [50, 100], 20 = 200 }
 # by = "2:30"
 "#
 
-/// The starting goals that earlier versions wrote. They were guesses, and the averages replace them.
-const OLD_GOALS: [(str, str); 7] = [
-    ("carry", "{ 5 = 22, 10 = 50, 15 = 85, 20 = 125 }")
-    ("mid", "{ 5 = 24, 10 = 50, 15 = 80, 20 = 115 }")
-    ("mid", "{ 5 = 25, 10 = [50, 100], 20 = 200 }")
-    ("mid", "{ 5 = 25, 10 = 50, 20 = 200 }")
-    ("offlane", "{ 5 = 18, 10 = 40, 15 = 65, 20 = 95 }")
-    ("soft-support", "{ 10 = 12, 20 = 30 }")
-    ("hard-support", "{ 10 = 6, 20 = 20 }")
-]
-
-/// `text` with the old starting goals replaced, or `.None` when it has none of them. Everything
-/// the player wrote stays.
-pub fn without_old_goals(text: str) -> Option<str> {
-    let out = text.replace("\r\n", "\n")
-    let changed = false
-    for (role, counts) in OLD_GOALS {
-        let block = "[[goal]]\nrole = \"$role\"\nlast_hits = $counts\n"
-        if !out.contains(block) { continue }
-        out = out.replace(block, if role == "carry" { "[[goal]]\nrole = \"carry\"\nlast_hits = { 5 = 25, 10 = [50, 100], 20 = 200 }\n" } else { "" })
-        changed = true
-    }
-    if changed { .Some(out) } else { .None }
-}
-
-/// Reads the plan, offering to replace old starting goals.
-pub fn load_plan(path: str) -> Plan needs { std.sys.Fs, std.sys.Stdio } fails { BadSettings, std.sys.IoError } {
-    let text = load_or_create(path, DEFAULT_PLAN)?
-    if without_old_goals(text) is .Some(newer) {
-        say("plan.toml still has the old last-hit goals. The new ones are 25 at 5:00, 50 to 100 at 10:00 and 200 at 20:00 for carry, and the average of Immortal players for the other roles.")
-        if ask_yes("Replace the old goals in $path? Nothing else in it changes.")? {
-            write_whole(path, newer)?
-            text = move newer
-        }
-    }
-    parse_plan(text)?
-}
-
 pub fn parse_plan(text: str) -> Plan fails { BadSettings } {
     let doc = toml.parse(text) catch { e => fail BadSettings { why: "plan.toml line ${e.line}: ${e.msg}" } }
     let out = Plan { heroes: [], phases: [], goals: [], items: [] }

@@ -86,73 +86,50 @@ priv fn fake_steam(launch: str) needs { std.sys.Fs } fails { std.sys.IoError } {
 }
 
 test "sets up the installed Dota, not a folder left in another library" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+    provide { std.sys.MemFs } {
         fake_steam("-gamestateintegration")?
-        let old = "/steam/steamapps/common/dota 2 beta"
-        write_whole("$old/game/dota/cfg/gamestate_integration/x.cfg", "")?
+        write_whole("/steam/steamapps/common/dota 2 beta/game/dota/cfg/gamestate_integration/x.cfg", "")?
         let s = Settings { token: "abc" }
 
         // Without Steam's record of where Dota is, the player chooses, once.
-        assert find_dota(["/steam", "/steam"]).len() == 2
-        std.sys.Stdio.Capture.feed_text("$DOTA\ny\n")
-        set_up_dota(mut s, CFG, ["/steam"])?
-        assert s.dota == DOTA && std.sys.Fs.exists(gsi_path(DOTA))? && !std.sys.Fs.exists(gsi_path(old))?
+        assert check_setup(s, ["/steam", "/steam"]).folders.len() == 2
+        s.dota = DOTA
+        assert check_setup(s, ["/steam"]).folders == [DOTA]
 
+        s.dota = ""
         write_whole("/games/steamapps/appmanifest_570.acf", "")?
-        let found = find_dota(["/steam"])
-        assert found.len() == 1 && found[0] == DOTA
+        assert check_setup(s, ["/steam"]).folders == [DOTA]
     }
 }
 
 test "installs, repairs and removes only its own file" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+    provide { std.sys.MemFs } {
         fake_steam("-novid -gamestateintegration")?
         let s = Settings { token: "abc" }
-        let path = gsi_path(DOTA)
-
-        std.sys.Stdio.Capture.feed_text("n\n")
-        set_up_dota(mut s, CFG, ["/steam"])?
-        assert !std.sys.Fs.exists(path)?
-
-        std.sys.Stdio.Capture.feed_text("y\r\n")
-        set_up_dota(mut s, CFG, ["/steam"])?
-        assert std.sys.Fs.read_text(path)? == gsi_file(s)
-        assert !std.sys.Stdio.Capture.stderr_text()?.contains("launch options")
-
-        // In place: nothing to ask.
-        std.sys.Stdio.Capture.clear_stderr()
-        set_up_dota(mut s, CFG, ["/steam"])?
-        assert !std.sys.Stdio.Capture.stderr_text()?.contains("[y/n]")
+        assert check_setup(s, ["/steam"]).file == FileState.Missing && !std.sys.Fs.exists(gsi_path(DOTA))?
+        write_gsi(s, DOTA)?
+        assert std.sys.Fs.read_text(gsi_path(DOTA))? == gsi_file(s)
+        assert check_setup(s, ["/steam"]).file == FileState.Ready
 
         s.port = 5000
-        std.sys.Stdio.Capture.feed_text("yes\n")
-        set_up_dota(mut s, CFG, ["/steam"])?
-        assert std.sys.Fs.read_text(path)?.contains("127.0.0.1:5000/")
+        assert check_setup(s, ["/steam"]).file == FileState.Old
+        write_gsi(s, DOTA)?
+        assert std.sys.Fs.read_text(gsi_path(DOTA))?.contains("127.0.0.1:5000/")
 
-        remove_setup(mut s, CFG, ["/steam"])?
-        assert !std.sys.Fs.exists(path)?
+        remove_gsi(DOTA)?
+        assert check_setup(s, ["/steam"]).file == FileState.Missing
         assert std.sys.Fs.read_text(OTHER)? == "other"
     }
 }
 
-test "writes nothing without an answer" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+test "takes a folder from the player and remembers it" {
+    provide { std.sys.MemFs } {
         fake_steam("")?
         let s = Settings { token: "abc" }
-        set_up_dota(mut s, CFG, ["/steam"])?
-        assert !std.sys.Fs.exists(gsi_path(DOTA))?
-    }
-}
-
-test "asks for the folder when Steam does not know it, and remembers it" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
-        fake_steam("")?
-        let s = Settings { token: "abc" }
-        std.sys.Stdio.Capture.feed_text("/nowhere\n\"$DOTA/game/dota/cfg\"\ny\n")
-        set_up_dota(mut s, CFG, [])?
-        assert s.dota == DOTA
-        assert parse_settings(std.sys.Fs.read_text(CFG)?)?.dota == DOTA
-        assert std.sys.Fs.exists(gsi_path(DOTA))?
+        assert check_setup(s, []).folders.is_empty() && dota_from_input("/nowhere") is .None
+        s.dota = dota_from_input("\"$DOTA/game/dota/cfg\"") ?? ""
+        save_settings(CFG, s)?
+        assert check_setup(parse_settings(std.sys.Fs.read_text(CFG)?)?, []).folders == [DOTA]
     }
 }
 
@@ -166,17 +143,12 @@ test "reports the launch option" {
     }
 }
 
-test "offers another port when the first is taken" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Net.Live } {
+test "uses another port when another program has the first" {
+    provide { std.sys.MemFs, std.sys.Net.Live, std.sys.Clock.Test } {
         let taken = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
         defer std.sys.Net.close_quiet(move taken)
         let port = std.sys.Net.local_port(taken)?
         let s = Settings { port, token: "abc" }
-        if open_port(mut s, CFG)? is .Some(fd) {
-            std.sys.Net.close_quiet(move fd)
-            assert false
-        }
-        std.sys.Stdio.Capture.feed_text("y\n")
         let .Some(fd) = open_port(mut s, CFG)? else { fail std.NotFound {} }
         defer std.sys.Net.close_quiet(move fd)
         assert s.port != port && std.sys.Net.local_port(fd)? == s.port
@@ -305,20 +277,6 @@ test "carry goals come from the plan and continue with the average" {
     assert goal_at(high, [], .Mid, "", 1201) == Option<i64>.Some(200) && goal_at(high, [], .Mid, "", 1500) == Option<i64>.Some(200)
 }
 
-test "offers to replace only the old starting goals" {
-    let mine = "[[goal]]\nrole = \"mid\"\nhero = \"axe\"\nlast_hits = { 10 = 70 }\n"
-    let old = "$mine\n[[goal]]\nrole = \"mid\"\nlast_hits = { 5 = 24, 10 = 50, 15 = 80, 20 = 115 }\n[[goal]]\nrole = \"carry\"\nlast_hits = { 5 = 22, 10 = 50, 15 = 85, 20 = 125 }\n"
-    assert without_old_goals(DEFAULT_PLAN) is .None && without_old_goals(mine) is .None
-    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
-        write_whole("/cfg/plan.toml", old.replace("\n", "\r\n"))?
-        std.sys.Stdio.Capture.feed_text("n\ny\n")
-        assert goal_at(load_plan("/cfg/plan.toml")?, [], .Mid, "", 600) == Option<i64>.Some(50)
-        let p = load_plan("/cfg/plan.toml")?
-        assert goal_at(p, [], .Mid, "", 600) == Option<i64>.Some(immortal(.Mid).last_hits[10])
-        assert goal_at(p, [], .Mid, "axe", 600) == Option<i64>.Some(70) && goal_at(p, [], .Carry, "", 1200) == Option<i64>.Some(200)
-    }
-}
-
 test "works out net worth from gold and items" {
     let items = r#""slot0":{"name":"item_blink"},"slot1":{"name":"empty"},"stash0":{"name":"item_recipe_wraith_band"},"teleport0":{"name":"item_tpscroll","charges":2},"neutral0":{"name":"item_weighted_dice"}"#
     // 500 gold, a 2,250 dagger, a 210 recipe and two scrolls.
@@ -417,15 +375,14 @@ test "personal goals follow the last ten matches in a role" {
     assert goal_at(p, records, .Mid, "", 600) == Option<i64>.Some(50)
 }
 
-test "asks for a role once" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
-        let s = Settings { token: "abc" }
-        std.sys.Stdio.Capture.feed_text("jungle\n2\n")
-        ask_role(mut s, CFG)?
+test "remembers a role, and that the player has none" {
+    provide { std.sys.MemFs } {
+        let s = Settings { token: "abc", role: .Some(.Mid), role_asked: true }
+        save_settings(CFG, s)?
         let saved = parse_settings(std.sys.Fs.read_text(CFG)?)?
         assert saved.role == Option<Role>.Some(.Mid) && saved.role_asked
-        let skipped = Settings { token: "abc" }
-        ask_role(mut skipped, CFG)?
+        s.role = .None
+        save_settings(CFG, s)?
         let again = parse_settings(std.sys.Fs.read_text(CFG)?)?
         assert again.role is .None && again.role_asked
     }
@@ -467,23 +424,10 @@ test "an import completes a saved match and keeps its role" {
     assert r.items == [ItemTime { name: "tango", at: .Some(-89) }, ItemTime { name: "bottle", at: .Some(70) }]
 }
 
-test "asks before using a friend ID" {
-    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
-        fake_steam("")?
-        let s = Settings { token: "abc" }
-        std.sys.Stdio.Capture.feed_text("n\n\n")
-        assert !ask_friend_id(mut s, CFG, ["/steam"])?
-        std.sys.Stdio.Capture.feed_text("y\n")
-        assert ask_friend_id(mut s, CFG, ["/steam"])?
-        assert parse_settings(std.sys.Fs.read_text(CFG)?)?.friend_id == 42
-    }
-}
-
-test "the page cannot be broken by its data" {
+test "finds the friend ID of a Steam account with Dota" {
     provide { std.sys.MemFs } {
-        save_record("/d/matches", MatchRecord { id: "1", hero: "</script><b>" })?
-        let html = page(page_data(Files { dir: "/d", role: "mid" })?)
-        assert html.contains("\\u003c/script>\\u003cb>") && !html.contains("</script><b>") && !html.contains("DATA_GOES_HERE")
+        fake_steam("")?
+        assert dota_accounts(["/steam"]) == [42]
     }
 }
 

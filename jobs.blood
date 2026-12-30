@@ -20,7 +20,9 @@ pub struct Jobs {
     stop: bool = false
 }
 
-/// Shows what a job prints in the window instead of the terminal.
+fn say(line: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(line) }
+
+/// Shows what a job says in the window.
 priv layer JobLines(move jobs: std.sync.Shared<std.sync.Mutex<Jobs>>): std.sys.Stdio {
     fn read_in(mut _into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } { 0 }
     fn write_out(_b: [u8]) fails { std.sys.IoError } {}
@@ -56,9 +58,9 @@ pub fn run_jobs(jobs: std.sync.Shared<std.sync.Mutex<Jobs>>, dir: str) needs { s
                 match job {
                     .Import => import_matches(friend_id, std.path.join(dir, "matches"), std.path.join(dir, "patches.json"))?
                     .Heroes => {
-                        std.sys.Stdio.eprintln("Downloading hero results. This takes about 4 minutes.")
+                        say("Downloading hero results. This takes about 4 minutes.")
                         update_heroes(std.path.join(dir, "heroes.json"), friend_id)?
-                        std.sys.Stdio.eprintln("Hero results are up to date.")
+                        say("Hero results are up to date.")
                     }
                 }
             }

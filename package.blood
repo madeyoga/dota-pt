@@ -13,7 +13,8 @@ Package {
     ffi: Ffi {
         symbols: ["dota_pt_tray_*"]
         common: Link { c_sources: ["tray.c"] }
-        windows: Link { libs: ["shell32", "user32", "gdi32"] }
+        // The flag keeps Windows from opening a terminal with the app.
+        windows: Link { libs: ["shell32", "user32", "gdi32"], ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] }
     }
     grants: [
         Grant { via: ["http", "schedule"], source: .Blood, caps: [.Clock] }

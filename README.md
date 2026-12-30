@@ -8,7 +8,7 @@ So far it shows the live match clock, countdowns to the next rune and Wisdom Shr
 your last hits against a goal, and your own game plan for your role. It is a small
 transparent window that stays above the game, lets clicks through and never takes
 focus. An icon next to the Windows clock opens a normal window with your match history,
-reviews and settings.
+reviews and settings. There is no terminal window and nothing opens in a browser.
 
 ## Build it on Windows
 
@@ -22,6 +22,8 @@ Blood's Windows support is experimental. You need:
 blood test
 blood build -o dota-pt.exe
 ```
+
+Quit dota-pt before you build it again: Windows does not replace a program that is running.
 
 ### "clang failed without a verifiable depfile"
 
@@ -37,20 +39,19 @@ cmd /k "call `"$vs\VC\Auxiliary\Build\vcvars64.bat`" && powershell"
 
 ## Run it
 
-```powershell
-.\dota-pt.exe
-```
+Double-click `dota-pt.exe`. The first time, its window opens on the Settings page:
 
-It finds Dota through Steam and asks before it adds its one file,
-`gamestate_integration_dota-pt.cfg`, to Dota's `gamestate_integration` folder.
-Files from other apps there are left alone. Then:
+1. Click **Add the file**. dota-pt finds Dota through Steam and adds its one file,
+   `gamestate_integration_dota-pt.cfg`, to Dota's `gamestate_integration` folder. Files from
+   other apps there are left alone, and **Remove it from Dota** takes it out again.
+2. Choose the role you usually play.
+3. Add `-gamestateintegration` to Dota's launch options in Steam.
+4. Set Dota's display mode to borderless window.
+5. Close Dota completely and start it again. It reads the file only at startup.
 
-1. Add `-gamestateintegration` to Dota's launch options in Steam.
-2. Set Dota's display mode to borderless window.
-3. Close Dota completely and start it again. It reads the file only at startup.
-
-The clock dims while the game is paused. To stop the app, right-click its icon and choose Quit.
-`.\dota-pt.exe --remove-setup` removes the file from Dota again.
+After that only the overlay and the icon show. The window opens by itself again when the file
+is missing or out of date. The clock dims while the game is paused. To stop the app, right-click
+its icon and choose Quit.
 
 Everything you can change is in `%APPDATA%\dota-pt`. Restart dota-pt after a change.
 
@@ -81,9 +82,8 @@ to show it in every role.
 
 ## Role, game plan and last-hit goals
 
-Dota does not tell apps which role you play. dota-pt asks for your usual role once.
-Change it on the Settings page or with `.\dota-pt.exe --role carry`, or list a hero
-under `[heroes]` in `plan.toml` to always use one role for that hero.
+Dota does not tell apps which role you play, so you choose your usual role on the Settings
+page. List a hero under `[heroes]` in `plan.toml` to always use one role for that hero.
 
 - **Game plan:** each phase in `plan.toml` belongs to a role and shows its points for a
   few seconds when it starts. The file comes with an example for mid.
@@ -110,17 +110,14 @@ Games without a match ID, such as local bot games, and custom games are not save
 Double-click the clock icon next to the Windows clock. Windows may keep a new icon behind
 the `^` arrow; drag it out to keep it in view. Right-click the icon to go to one page, hide
 the overlay or quit. The window and the overlay are one app, and closing the window leaves
-the overlay running. `.\dota-pt.exe --window` starts with the window open.
+the overlay running. Starting `dota-pt.exe` again also opens the window.
 
 | Page | Shows |
 |---|---|
 | History | Last-hit trend, results per hero and role, and item times |
 | Review | What to work on after each match |
 | Heroes | Your heroes compared against the picks so far |
-| Settings | What Dota sends, your role, imports and your files |
-
-The older browser version of the pages still works with `--history`, `--review` and
-`--heroes`. It will go once the window has proven itself on Windows.
+| Settings | Dota's setup and what it sends, your role, imports, recording and your files |
 
 ### Import
 
@@ -164,23 +161,34 @@ The table after each power rune shows only for roles that have a plan in `plan.t
 
 ### Recording a match
 
-`.\dota-pt.exe --record` runs the overlay and also saves Dota's updates to a file, for
-finding problems. The file holds your Steam name and ID, so look at it before sharing it.
+**Start recording** on the Settings page also saves Dota's updates to a file, once a second,
+for finding problems. It stops when you click **Stop recording** or quit. The file holds your
+Steam name and ID, so look at it before sharing it.
 
 ## When there is no clock
 
-| Overlay | Terminal | Meaning |
+The top of the Settings page says what Dota sends:
+
+| Overlay | Settings page | Meaning |
 |---|---|---|
-| `no data` | nothing after `Listening for Dota` | Dota is not sending. Recheck the three steps above |
+| `no data` | `Dota has not sent anything ...` | Dota is not sending. Recheck the steps shown there |
 | `no data` | `Rejected an update: ...` | Dota is sending, but the app refused it for the reason shown |
 | No `CS` or `GPM/XPM` | `No last hits, GPM or XPM: ...` | The rest of that line says why, such as watching a match |
 | `--:--` | `Receiving updates from Dota: ...` | Connected, but no match is running |
 
-The Settings page shows the same line as the terminal.
+## When it does not start
+
+A mistake in a settings file shows a message with the file and the line. If the app closes
+without one, start it from PowerShell so that its errors go to a file:
+
+```powershell
+.\dota-pt.exe 2> errors.txt
+```
 
 ## Notes
 
 - `package.blood` pins the compiler version because Blood does not keep backward
   compatibility before 1.0.
 - On Linux it needs a Wayland compositor with layer-shell, Clang 19 and `wgpu-native`
-  v29 in `/usr/local`. The overlay is centered there: Blood ignores the position.
+  v29 in `/usr/local`. The overlay is centered there: Blood ignores the position. There is no
+  icon, so start dota-pt again to open the window, and quit from the Settings page.

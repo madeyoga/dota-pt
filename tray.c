@@ -2,6 +2,7 @@
 // overlay. The app asks for the last choice with dota_pt_tray_poll. Elsewhere there is no icon.
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 
 // The same numbers as in tray.blood.
 enum { NOTHING, OPEN_WINDOW, OPEN_REVIEW, OPEN_HEROES, OPEN_SETTINGS, TOGGLE_OVERLAY, QUIT };
@@ -17,6 +18,7 @@ enum { NOTHING, OPEN_WINDOW, OPEN_REVIEW, OPEN_HEROES, OPEN_SETTINGS, TOGGLE_OVE
 
 #define WM_ICON (WM_APP + 1)
 #define WM_NEW_TIP (WM_APP + 2)
+#define WM_RAISE (WM_APP + 3)
 
 static volatile LONG chosen, overlay_shown = 1;
 static HWND window;
@@ -110,6 +112,18 @@ static void show_menu(void) {
     if (what) choose(what);
 }
 
+// Brings the app's window to the front if `at` is that window. The overlay has another title.
+static BOOL CALLBACK raise_ours(HWND at, LPARAM unused) {
+    (void)unused;
+    DWORD process = 0;
+    WCHAR title[32];
+    GetWindowThreadProcessId(at, &process);
+    if (process != GetCurrentProcessId() || !IsWindowVisible(at) || !GetWindowTextW(at, title, 32) || lstrcmpW(title, L"dota-pt")) return TRUE;
+    if (IsIconic(at)) ShowWindowAsync(at, SW_RESTORE);
+    SetForegroundWindow(at);
+    return FALSE;
+}
+
 static LRESULT CALLBACK on_message(HWND at, UINT message, WPARAM w, LPARAM l) {
     if (message == WM_ICON) {
         if (l == WM_LBUTTONDBLCLK) choose(OPEN_WINDOW);
@@ -117,6 +131,7 @@ static LRESULT CALLBACK on_message(HWND at, UINT message, WPARAM w, LPARAM l) {
         return 0;
     }
     if (message == WM_NEW_TIP) { show_icon(NIM_MODIFY); return 0; }
+    if (message == WM_RAISE) { EnumWindows(raise_ours, 0); return 0; }
     // Windows Explorer restarted and lost its icons.
     if (message == taskbar_created && taskbar_created) { show_icon(NIM_ADD); return 0; }
     if (message == WM_CLOSE) { DestroyWindow(at); return 0; }
@@ -186,6 +201,25 @@ void dota_pt_tray_tip(const uint8_t *text, size_t len) {
     ReleaseSRWLockExclusive(&calls);
 }
 
+// Brings the open window to the front.
+void dota_pt_tray_raise(void) {
+    AcquireSRWLockExclusive(&calls);
+    if (window) PostMessageW(window, WM_RAISE, 0, 0);
+    ReleaseSRWLockExclusive(&calls);
+}
+
+// Lets the dota-pt that already runs come to the front. Windows allows that only to the program the
+// player just started, which can pass it on.
+void dota_pt_tray_yield(void) { AllowSetForegroundWindow(ASFW_ANY); }
+
+// Shows why the app cannot start, in UTF-8, and waits for OK.
+void dota_pt_tray_alert(const uint8_t *text, size_t len) {
+    WCHAR wide[1024];
+    int n = MultiByteToWideChar(CP_UTF8, 0, (const char *)text, (int)(len < 1023 ? len : 1023), wide, 1023);
+    wide[n > 0 ? n : 0] = 0;
+    MessageBoxW(NULL, wide, L"dota-pt", MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
+}
+
 void dota_pt_tray_close(void) {
     AcquireSRWLockExclusive(&calls);
     if (thread) {
@@ -202,5 +236,8 @@ int32_t dota_pt_tray_open(void) { return 0; }
 int32_t dota_pt_tray_poll(void) { return NOTHING; }
 void dota_pt_tray_overlay(int32_t shown) { (void)shown; }
 void dota_pt_tray_tip(const uint8_t *text, size_t len) { (void)text; (void)len; }
+void dota_pt_tray_raise(void) {}
+void dota_pt_tray_yield(void) {}
+void dota_pt_tray_alert(const uint8_t *text, size_t len) { fprintf(stderr, "%.*s\n", (int)len, (const char *)text); }
 void dota_pt_tray_close(void) {}
 #endif

@@ -488,16 +488,56 @@ fn job_row(mut v: ui.View<Msg>, d: Desk, label: str, job: Job) {
     if d.job == job && !d.job_line.is_empty() { words(mut v, "line", d.job_line, 13.0, if d.busy { amber() } else { ink() }) }
 }
 
+/// Whether Dota sends updates, and what it still needs for that.
+fn dota_part(d: Desk, mut v: ui.View<Msg>) {
+    if !d.port_note.is_empty() { words(mut v, "port", d.port_note, 14.0, amber()) }
+    if !d.dota_line.is_empty() { words(mut v, "line", d.dota_line, 14.0, ink()) }
+    if d.setup.folders.len() == 1 {
+        let path = gsi_path(d.setup.folders[0])
+        match d.setup.file {
+            .Ready => words(mut v, "file", "The setup file is in your Dota folder:\n$path", 13.0, dim())
+            .Old => words(mut v, "file", "The setup file in your Dota folder is out of date:\n$path", 14.0, amber())
+            .Missing => words(mut v, "file", "Dota needs one new file to send updates to dota-pt. No other file is changed.\n$path", 14.0, amber())
+        }
+        match d.setup.file {
+            .Ready => button(mut v, "remove", "Remove it from Dota", false, .RemoveGsi)
+            .Old => button(mut v, "write", "Update the file", true, .WriteGsi)
+            .Missing => button(mut v, "write", "Add the file", true, .WriteGsi)
+        }
+    } else {
+        let why = if d.setup.folders.is_empty() { "Dota was not found through Steam." } else { "There is more than one Dota folder. Choose the one you play:" }
+        words(mut v, "where", why, 14.0, amber())
+        for dir in d.setup.folders { button(mut v, dir, dir, false, .UseFolder(dir.clone())) }
+        words(mut v, "how", "To find the folder in Steam: right-click Dota 2 > Manage > Browse local files, then copy that folder's path.", 13.0, dim())
+        v.row("typed", ui.Box { gap: 8.0 }) { mut v =>
+            entry(mut v, "folder", "Dota folder", d.folder_typed, .Fixed(520.0)) { move text => .Do(.TypeFolder(move text)) }
+            button(mut v, "use", "Use this folder", false, .UseFolder(d.folder_typed.clone()))
+        }
+    }
+    if d.dota_line.is_empty() && d.setup.file is .Ready {
+        words(mut v, "nothing", "Dota has not sent anything since dota-pt started. If it is running:", 14.0, ink())
+        let steps: Vec<str> = []
+        if d.setup.launch != LaunchOption.Set { steps.push("Add -gamestateintegration to Dota's launch options. In Steam: right-click Dota 2 > Properties > General > Launch Options.") }
+        steps.push("Close Dota completely and start it again. It reads the setup file only at startup.")
+        steps.push("Set Dota's display mode to borderless window, or the overlay stays behind the game.")
+        bullets(mut v, "steps", steps, true)
+    }
+}
+
 fn settings_page(d: Desk, mut v: ui.View<Msg>) {
-    section(mut v, "dota", "Dota", "") { mut v => words(mut v, "line", if d.dota_line.is_empty() { "Nothing received from Dota yet. Updates start once Dota runs." } else { d.dota_line.clone() }, 14.0, ink()) }
+    section(mut v, "dota", "Dota", "") { mut v => dota_part(d, mut v) }
+    section(mut v, "role", "Your usual role", "Your game plan and goals depend on it. A hero with a role of its own in plan.toml keeps that role.") { mut v =>
+        if !d.role_asked { words(mut v, "ask", "Which role do you usually play?", 14.0, amber()) }
+        v.row("roles", ui.Box { gap: 8.0 }) { mut v =>
+            for r in ROLES { button(mut v, r.key(), r.label(), d.usual == Option<Role>.Some(r), .UseRole(.Some(r))) }
+            button(mut v, "any", "No fixed role", d.role_asked && d.usual is .None, .UseRole(.None))
+        }
+    }
     section(mut v, "overlay", "Overlay", "While this window is open, the overlay shows only during a match.") { mut v =>
         v.row("shown", ui.Box { gap: 8.0 }) { mut v =>
             button(mut v, "on", "Shown", d.overlay, if d.overlay { .CloseMenu } else { .ToggleOverlay })
             button(mut v, "off", "Hidden", !d.overlay, if d.overlay { .ToggleOverlay } else { .CloseMenu })
         }
-    }
-    section(mut v, "role", "Your usual role", "Your game plan and goals depend on it. A hero with a role of its own in plan.toml keeps that role.") { mut v =>
-        v.row("roles", ui.Box { gap: 8.0 }) { mut v => for r in ROLES { button(mut v, r.key(), r.label(), d.usual == Option<Role>.Some(r), .UseRole(r)) } }
     }
     section(mut v, "import", "Past matches", "Reads your public matches from opendota.com, using your Dota friend ID. The ID is on your Dota profile.") { mut v =>
         v.row("id", ui.Box { gap: 8.0, align: .Center }) { mut v =>
@@ -515,4 +555,11 @@ fn settings_page(d: Desk, mut v: ui.View<Msg>) {
         words(mut v, "path", d.dir, 13.0, ink())
         button(mut v, "open", "Open folder", false, .OpenFolder)
     }
+    section(mut v, "record", "Record what Dota sends", "For finding problems in dota-pt. A recording holds your Steam name and ID, so look at it before you share it.") { mut v =>
+        if d.recording.is_empty() { button(mut v, "start", "Start recording", false, .Record(true)) } else {
+            words(mut v, "path", "Recording once a second to ${d.recording}", 13.0, amber())
+            button(mut v, "stop", "Stop recording", false, .Record(false))
+        }
+    }
+    section(mut v, "quit", "Quit", "Closing this window leaves the overlay running.") { mut v => button(mut v, "quit", "Quit dota-pt", false, .Quit) }
 }

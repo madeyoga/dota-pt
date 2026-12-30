@@ -308,21 +308,3 @@ pub fn import_matches(friend_id: i64, dir: str, patches: str) needs { std.sys.Cl
     if requested > 0 { say("Asked OpenDota to read $requested more replays. Run this again in about 10 minutes to add their details.") }
     if waiting > 0 { say("$waiting more have details. Run this again to add them.") }
 }
-
-/// The player's friend ID, asking for it the first time.
-pub fn ask_friend_id(mut s: Settings, config: str, steam: [str]) -> bool needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
-    if s.friend_id > 0 { return true }
-    say("This reads your public matches from opendota.com, using your Dota friend ID.")
-    let accounts = dota_accounts(steam)
-    if accounts.len() == 1 && ask_yes("Use friend ID ${accounts[0]}, found in Steam?")? {
-        s.friend_id = accounts[0]
-    }
-    while s.friend_id == 0 {
-        let answer = ask("Your friend ID, from your Dota profile (Enter to stop):")?
-        if answer.is_empty() { return false }
-        let id = std.num.parse_i64(answer) catch { std.Malformed { .. } | std.Overflow { .. } => 0 }
-        if id > 0 { s.friend_id = id } else { say("A friend ID is a number.") }
-    }
-    save_settings(config, s)?
-    true
-}

@@ -117,7 +117,7 @@ pub fn update_heroes(path: str, friend_id: i64) needs { std.sys.Clock, std.sys.F
     }
 }
 
-/// Reads one of the page's own files, or an empty list when there is none.
+/// Reads a file the window saved, or an empty list when there is none.
 pub fn load_pools(path: str) -> Vec<Pool> needs { std.sys.Fs } {
     let text: Option<str> = try std.sys.Fs.read_text(path)
     let .Some(json) = text else { return [] }

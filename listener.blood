@@ -4,33 +4,45 @@ namespace dota_pt
 /// What the listener shares with the overlay.
 pub struct Feed {
     state: MatchState = MatchState {}
-    /// The last line printed, so that only changes are printed.
-    reported: str = ""
+    /// What arrived last, for the window.
+    line: str = ""
+    /// Why something could not be saved, or empty.
+    trouble: str = ""
     /// The match being saved.
     record: MatchRecord = MatchRecord {}
     /// The clock at its last update.
     last_clock: Option<i64> = .None
     /// Whether the hero was alive then.
     alive: bool = false
-    /// When the last raw update was recorded.
+    /// A file for raw updates, or empty, and when the last one was added to it.
+    recording: str = ""
     raw_at: u64 = 0
     /// The role the player usually plays.
     usual: Option<Role> = .None
+    /// Another start of dota-pt asked this one to open its window.
+    open: bool = false
+    /// The app is closing, so another start has to wait and then run itself.
+    closing: bool = false
 }
 
 /// Where to save matches, and what decides their role.
-/// `recording` is a file for raw updates, or empty.
-pub struct Saver { dir: str, plan: Plan, recording: str = "" }
+pub struct Saver { dir: str, plan: Plan }
 
-/// Answers Dota's updates, ignoring any that lack the token, and prints what arrives.
-pub layer Gsi(move feed: std.sync.Shared<std.sync.Mutex<Feed>>, move token: str, move saver: Saver): http.App needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+/// Answers Dota's updates and other starts of dota-pt, ignoring any that lack the token.
+pub layer Gsi(move feed: std.sync.Shared<std.sync.Mutex<Feed>>, move token: str, move saver: Saver): http.App needs { std.sys.Clock, std.sys.Fs } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Post, "/", 0)?
+        b.add(.Post, "/open", 1)?
     }
 
     fn handle(mut req: http.Request) -> http.Response {
         if http.unmatched_response(req) is .Some(res) { return res }
         let body = std.bytes.to_str(req.body_bytes()) ?? ""
+        if req.route_id == 1 {
+            if body != token { return http.Response.empty(401) }
+            let closing = std.sync.Shared.with_mutex(feed, { mut f => f.open = true; f.closing })
+            return http.Response.empty(if closing { 503 } else { 204 })
+        }
         let update = std.json.decode<Update>(body) catch {
             std.json.Bad { .. } => {
                 report(feed, "Rejected an update: unreadable")
@@ -49,7 +61,7 @@ pub layer Gsi(move feed: std.sync.Shared<std.sync.Mutex<Feed>>, move token: str,
             f.state.net_worth = worth
         })
         let game_state = if update.map is .Some(m) { m.game_state.clone() } else { "in the menus" }
-        if !saver.recording.is_empty() { record_raw(feed, saver.recording, body.replace(token, "hidden"), now) }
+        record_raw(feed, body, token, now)
         save_match(feed, saver, update, body)
         report(feed, "Receiving updates from Dota: ${state_words(game_state)}${missing_stats(body)}")
         http.Response.empty(200)
@@ -57,7 +69,7 @@ pub layer Gsi(move feed: std.sync.Shared<std.sync.Mutex<Feed>>, move token: str,
 }
 
 /// Adds an update to the match file when it shows something new. Updates arrive one at a time.
-priv fn save_match(feed: std.sync.Shared<std.sync.Mutex<Feed>>, saver: Saver, u: Update, body: str) needs { std.sys.Fs, std.sys.Stdio } {
+priv fn save_match(feed: std.sync.Shared<std.sync.Mutex<Feed>>, saver: Saver, u: Update, body: str) needs { std.sys.Fs } {
     if !worth_saving(u) { return }
     let .Some(m) = u.map else { return }
     let (record, last_clock, usual) = std.sync.Shared.with_mutex(feed, { f => (f.record.clone(), f.last_clock, f.usual) })
@@ -77,29 +89,32 @@ priv fn save_match(feed: std.sync.Shared<std.sync.Mutex<Feed>>, saver: Saver, u:
     })
     let died = was_alive && scene.alive is .Some(false)
     if died { record.falls.push(scene.death(m.clock_time, record.hero)) }
+    let trouble: Option<str> = .None
     if record.observe(u, last_clock) || died {
-        let saved = try { save_record(saver.dir, record)?; true } catch { std.sys.IoError { .. } => false }
-        if !saved { std.sys.Stdio.eprintln("Could not save this match in ${saver.dir}") }
+        let saved: Option<()> = try save_record(saver.dir, record)
+        trouble = .Some(if saved is .None { "Could not save this match in ${saver.dir}" } else { "" })
     }
     std.sync.Shared.with_mutex(feed, { mut f =>
         f.record = record.clone()
         f.last_clock = .Some(m.clock_time)
+        if trouble is .Some(t) { f.trouble = t.clone() }
     })
 }
 
-/// Adds a raw update to the recording, at most once a second.
-priv fn record_raw(feed: std.sync.Shared<std.sync.Mutex<Feed>>, path: str, line: str, now: u64) needs { std.sys.Fs, std.sys.Stdio } {
-    let due = std.sync.Shared.with_mutex(feed, { mut f =>
-        let due = f.raw_at == 0 || now - f.raw_at >= 1_000_000_000
-        if due { f.raw_at = now }
-        due
+/// Adds an update without its token to the recording, if there is one, at most once a second.
+priv fn record_raw(feed: std.sync.Shared<std.sync.Mutex<Feed>>, body: str, token: str, now: u64) needs { std.sys.Fs } {
+    let path = std.sync.Shared.with_mutex(feed, { mut f =>
+        if f.recording.is_empty() || (f.raw_at > 0 && now - f.raw_at < 1_000_000_000) { "" } else {
+            f.raw_at = now
+            f.recording.clone()
+        }
     })
-    if !due { return }
-    let saved = try { append_line(path, line)?; true } catch { std.sys.IoError { .. } => false }
-    if !saved { report(feed, "Could not save the recording") }
+    if path.is_empty() { return }
+    let saved: Option<()> = try append_line(path, body.replace(token, "hidden"))
+    std.sync.Shared.with_mutex(feed, { mut f => f.trouble = if saved is .None { "Could not save the recording: $path" } else { "" } })
 }
 
-/// Why an update cannot fill the last hits, GPM and XPM lines, for the terminal. Empty when it can,
+/// Why an update cannot fill the last hits, GPM and XPM lines, for the window. Empty when it can,
 /// or in the menus. Lists field names only, never what they hold.
 pub fn missing_stats(body: str) -> str {
     let why: Option<str> = try {
@@ -129,12 +144,4 @@ priv fn names(object: std.json.Cursor) -> str fails { std.json.Bad } {
 /// `hero selection` for `DOTA_GAMERULES_STATE_HERO_SELECTION`.
 pub fn state_words(state: str) -> str { std.text.ascii_lower_str(state.replace("DOTA_GAMERULES_STATE_", "").replace("_", " ")) }
 
-/// Prints `line` unless it was the last one: updates arrive many times a second.
-priv fn report(feed: std.sync.Shared<std.sync.Mutex<Feed>>, line: str) needs { std.sys.Stdio } {
-    let changed = std.sync.Shared.with_mutex(feed, { mut f =>
-        let changed = f.reported != line
-        if changed { f.reported = line.clone() }
-        changed
-    })
-    if changed { std.sys.Stdio.eprintln(line) }
-}
+priv fn report(feed: std.sync.Shared<std.sync.Mutex<Feed>>, line: str) { std.sync.Shared.with_mutex(feed, { mut f => f.line = line.clone() }) }

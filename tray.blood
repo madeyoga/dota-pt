@@ -6,6 +6,12 @@ pub shareable extern service TraySys {
     fn poll() -> i32 = "dota_pt_tray_poll"
     fn overlay(shown: i32) = "dota_pt_tray_overlay"
     fn tip(text: [u8]) = "dota_pt_tray_tip"
+    /// Brings the open window to the front.
+    fn raise() = "dota_pt_tray_raise"
+    /// Lets the dota-pt that already runs come to the front.
+    fn yield() = "dota_pt_tray_yield"
+    /// Shows why the app cannot start, and waits for the player.
+    fn alert(text: [u8]) = "dota_pt_tray_alert"
     fn close() = "dota_pt_tray_close"
 }
 

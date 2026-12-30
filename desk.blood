@@ -34,13 +34,20 @@ pub enum Act {
     TypeFriend(str)
     Start(Job)
     ToggleOverlay
-    UseRole(Role)
+    /// `.None` when the player plays every role.
+    UseRole(Option<Role>)
+    TypeFolder(str)
+    UseFolder(str)
+    WriteGsi
+    RemoveGsi
+    Record(bool)
     OpenFolder
+    Quit
 }
 
 /// What the window asks of the rest of the app.
 @derive(Copy)
-pub enum Wish { Nothing, Start(Job), ToggleOverlay, UseRole(Role), OpenFolder }
+pub enum Wish { Nothing, CheckSetup, Start(Job), ToggleOverlay, UseRole(Option<Role>), UseFolder, WriteGsi, RemoveGsi, Record(bool), OpenFolder, Quit }
 
 const LIMITS: [u64; 4] = [10, 30, 100, 0]
 const MINUTES: [i64; 4] = [5, 10, 15, 20]
@@ -59,7 +66,7 @@ pub struct Desk {
     dir: str
     /// The usual role, for the filters and the comparison.
     usual: Option<Role> = .None
-    data: PageData = no_data()
+    data: PageData = PageData {}
     /// Why the files could not be read, or empty.
     error: str = ""
     /// Whether hero results are missing or old.
@@ -98,15 +105,19 @@ pub struct Desk {
     friend_typed: str = ""
     accounts: Vec<i64> = []
     overlay: bool = true
+    setup: Setup = Setup {}
+    folder_typed: str = ""
+    /// Why the port changed at this start, or empty.
+    port_note: str = ""
+    /// Whether the player said which role they usually play.
+    role_asked: bool = false
+    /// The file Dota's updates are saved to, or empty.
+    recording: str = ""
     /// What Dota last sent, and what the job last said.
     dota_line: str = ""
     job_line: str = ""
     job: Job = .Import
     busy: bool = false
-}
-
-fn no_data() -> PageData {
-    PageData { records: [], patches: [], mine: [], role: "", small: "", heroes: HeroData {}, pools: [], reviews: [], notes: [], hidden: [] }
 }
 
 /// Opens the window, or changes the page of the open one.
@@ -128,15 +139,18 @@ pub fn Desk.show(mut d: Desk, page: Page) needs { std.sys.Clock, std.sys.Fs } {
 /// Closes the window and lets go of everything it read.
 pub fn Desk.close(mut d: Desk) needs { std.sys.Fs } {
     d.save_notes()
-    d = Desk { dir: d.dir.clone(), usual: d.usual, friend_typed: d.friend_typed.clone(), accounts: d.accounts.clone(), overlay: d.overlay, dota_line: d.dota_line.clone(), job_line: d.job_line.clone(), job: d.job, busy: d.busy, rev: d.rev + 1 }
+    d = Desk {
+        dir: d.dir.clone(), usual: d.usual, friend_typed: d.friend_typed.clone(), accounts: d.accounts.clone(), overlay: d.overlay
+        port_note: d.port_note.clone(), role_asked: d.role_asked, recording: d.recording.clone()
+        dota_line: d.dota_line.clone(), job_line: d.job_line.clone(), job: d.job, busy: d.busy, rev: d.rev + 1
+    }
 }
 
 /// Reads the files again, such as after an import.
 pub fn Desk.load(mut d: Desk) needs { std.sys.Clock, std.sys.Fs } {
     d.save_notes()
     d.error = ""
-    let role = if d.usual is .Some(r) { r.key() } else { "" }
-    try { d.data = page_data(Files { dir: d.dir.clone(), role })? } catch {
+    try { d.data = page_data(d.dir)? } catch {
         BadSettings { why } => { d.error = why.clone() }
         std.sys.IoError { path, kind } => { d.error = "$kind: $path" }
     }
@@ -350,7 +364,7 @@ pub fn Desk.act(mut d: Desk, a: Act, now: u64) -> Wish needs { std.sys.Fs } {
     // Typing in a note only changes the note, so nothing else needs working out again.
     let light = false
     match a {
-        .Show(page) => { d.save_notes(); d.page = page; d.menu = .None }
+        .Show(page) => { d.save_notes(); d.page = page; d.menu = .None; if page is .Settings { wish = .CheckSetup } }
         .Toggle(menu) => { d.menu = if d.menu == Option<Menu>.Some(menu) { .None } else { .Some(menu) }; light = true }
         .Choose(menu, at) => { d.menu = .None; d.choose(menu, at) }
         .CloseMenu => { d.menu = .None; light = true }
@@ -382,7 +396,13 @@ pub fn Desk.act(mut d: Desk, a: Act, now: u64) -> Wish needs { std.sys.Fs } {
         .Start(job) => wish = .Start(job)
         .ToggleOverlay => wish = .ToggleOverlay
         .UseRole(role) => wish = .UseRole(role)
+        .TypeFolder(text) => { d.folder_typed = text.clone(); light = true }
+        .UseFolder(dir) => { d.folder_typed = dir.clone(); wish = .UseFolder }
+        .WriteGsi => wish = .WriteGsi
+        .RemoveGsi => wish = .RemoveGsi
+        .Record(on) => wish = .Record(on)
         .OpenFolder => wish = .OpenFolder
+        .Quit => wish = .Quit
     }
     if light { d.rev = d.rev + 1 } else { d.build() }
     wish
