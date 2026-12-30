@@ -1,0 +1,61 @@
+/// Small portraits for the grid under the draft helper, made from the same pictures as the ones the
+/// screen is compared with. One file holds them all, below each other, in the order of
+/// `portraits.json`.
+namespace dota_pt
+
+pub const FACES: str = "faces.png"
+/// The size of one portrait, in points and in pixels.
+const FACE_WIDE: u64 = 56
+const FACE_HIGH: u64 = 32
+const FACE_BYTES: u64 = FACE_WIDE * FACE_HIGH * 4
+
+/// Every portrait after the other, 4 bytes for each point: red, green, blue and how solid it is. A
+/// missing one is see-through.
+pub fn load_faces(dir: str) -> Vec<u8> needs { std.sys.Fs } {
+    let data: Option<Vec<u8>> = try std.sys.Fs.read(std.path.join(dir, FACES))
+    let .Some(png) = data else { return [] }
+    let read: Option<image.Image> = try image.decode(png, image.Caps.default())
+    let .Some(img) = read else { return [] }
+    if img.w.to_u64() == FACE_WIDE && img.pixels.len() % FACE_BYTES == 0 { img.pixels.clone() } else { [] }
+}
+
+fn save_faces(dir: str, pixels: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let made: Option<Vec<u8>> = try image.png_encode(image.Image { w: FACE_WIDE.to_u32(), h: (pixels.len() / (FACE_WIDE * 4)).to_u32(), pixels: pixels.to_vec() })
+    if made is .Some(png) { std.sys.Fs.write(std.path.join(dir, FACES), png)? }
+}
+
+/// Puts a portrait in its place.
+fn put_face(mut pixels: Vec<u8>, at: u64, face: [u8]) {
+    if (at + 1) * FACE_BYTES > pixels.len() { pixels.resize_u8((at + 1) * FACE_BYTES, 0) }
+    for i in 0..std.num.min(face.len(), FACE_BYTES) { pixels[at * FACE_BYTES + i] = face[i] }
+}
+
+/// The small portrait of a hero, or empty when the picture is not usable.
+fn small_face(img: image.Image) -> Vec<u8> {
+    let small: Option<image.Image> = try image.resample(img, FACE_WIDE.to_u32(), FACE_HIGH.to_u32(), .Lanczos)
+    if small is .Some(s) { s.pixels.clone() } else { [] }
+}
+
+/// A picture with the portraits of `names` in the places they have in the grid, and whether there
+/// is one for each.
+pub struct Sheet { wide: u64, high: u64, pixels: Vec<u8>, drawn: Vec<bool> }
+
+/// `order` names the portraits in `faces`.
+pub fn sheet_of(names: [str], order: [str], faces: [u8]) -> Sheet {
+    let rows = (names.len() + TILES - 1) / TILES
+    let (wide, high) = (TILES * (FACE_WIDE + TILE_GAP) - TILE_GAP, rows * (FACE_HIGH + TILE_GAP) - TILE_GAP)
+    let out = Sheet { wide, high, pixels: [0u8 for _i in 0..wide * high * 4], drawn: [] }
+    for i in 0..names.len() {
+        let from = if order.find_index({ n => n == names[i] }) is .Some(at) { at * FACE_BYTES } else { faces.len() }
+        let whole = from + FACE_BYTES <= faces.len()
+        // The middle of a portrait is only see-through when there is none.
+        let there = whole && faces[from + (FACE_HIGH / 2 * FACE_WIDE + FACE_WIDE / 2) * 4 + 3] > 0
+        out.drawn.push(there)
+        if !there { continue }
+        let (left, top) = (i % TILES * (FACE_WIDE + TILE_GAP), i / TILES * (FACE_HIGH + TILE_GAP))
+        for row in 0..FACE_HIGH {
+            for b in 0..FACE_WIDE * 4 { out.pixels[((top + row) * wide + left) * 4 + b] = faces[from + row * FACE_WIDE * 4 + b] }
+        }
+    }
+    out
+}

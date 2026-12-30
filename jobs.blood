@@ -9,7 +9,7 @@ pub struct Jobs {
     want: Option<Job> = .None
     /// The friend ID to use.
     friend_id: i64 = 0
-    /// Whether new hero results also need new portraits.
+    /// Whether hero results come with portraits.
     portraits: bool = false
     busy: bool = false
     /// The one that runs or ran last.
@@ -64,7 +64,7 @@ pub fn run_jobs(jobs: std.sync.Shared<std.sync.Mutex<Jobs>>, dir: str) needs { s
                 match job {
                     .Import => import_matches(friend_id, std.path.join(dir, "matches"), std.path.join(dir, "patches.json"))?
                     .Heroes => {
-                        say("Downloading hero results. This takes about 4 minutes.")
+                        say("Downloading hero results. This takes about a minute.")
                         update_heroes(std.path.join(dir, "heroes.json"), friend_id)?
                         if portraits { update_portraits(dir)? }
                         say("Hero results are up to date.")

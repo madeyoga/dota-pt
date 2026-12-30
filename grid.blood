@@ -1,0 +1,112 @@
+/// All heroes under the draft helper, to add the picks with the mouse while Dota stays in front:
+/// the keyboard still belongs to the game.
+namespace dota_pt
+
+/// Heroes in one row, as many as fit on a small screen, and the space between them.
+const TILES: u64 = 18
+const TILE_GAP: u64 = 3
+/// The names of the groups next to them.
+const GROUP_WIDE: f32 = 78.0
+const GRID_PAD: f32 = 10.0
+/// The line above the heroes, with the space below it.
+const HOW_HIGH: f32 = 28.0
+/// Space between two groups, and between the strip and the grid.
+const GROUP_GAP: f32 = 8.0
+const STRIP_GAP: f32 = 6.0
+const ATTRIBUTES: [(str, str); 4] = [("str", "Strength"), ("agi", "Agility"), ("int", "Intelligence"), ("all", "Universal")]
+
+/// The heroes of one attribute, by name, as in Dota's own list.
+pub struct Group { title: str, names: Vec<str> }
+
+pub fn Desk.groups(d: Desk) -> Vec<Group> {
+    let out: Vec<Group> = []
+    for (key, title) in ATTRIBUTES { out.push(Group { title: title.clone(), names: d.with_attribute(key) }) }
+    // From a file that an earlier version saved.
+    out.push(Group { title: "Heroes", names: d.with_attribute("") })
+    out.retain { g => !g.names.is_empty() }
+    out
+}
+
+priv fn Desk.with_attribute(d: Desk, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for h in d.data.heroes.heroes { if h.attribute == key { out.push(h.name.clone()) } }
+    out
+}
+
+/// The strip with the grid below it.
+pub fn grid_size(groups: [Group]) -> ui.Size {
+    let high = HELPER.h + STRIP_GAP + GRID_PAD * 2.0 + HOW_HIGH
+    for i in 0..groups.len() { high = high + group_high(groups[i]) + (if i > 0 { GROUP_GAP } else { 0.0 }) }
+    ui.Size.new(GRID_PAD * 2.0 + GROUP_WIDE + tiles_wide(), high)
+}
+
+priv fn tiles_wide() -> f32 { (TILES * (FACE_WIDE + TILE_GAP) - TILE_GAP).to_f32() }
+priv fn group_high(g: Group) -> f32 { ((g.names.len() + TILES - 1) / TILES * (FACE_HIGH + TILE_GAP) - TILE_GAP).to_f32() }
+
+/// The portraits of one group on the graphics card, and which of its heroes have one.
+pub struct Art { image: ui.ImageId, drawn: Vec<bool> }
+
+/// How many picks a side has, such as `2 of 5 enemies`.
+priv fn Desk.count_text(d: Desk, side: Side) -> str {
+    let have: u64 = 0
+    for p in d.draft { if p.side == side { have = have + 1 } }
+    if side == .Enemy { "$have of 5 enemies" } else { "$have of 4 teammates" }
+}
+
+fn draw_grid(d: Desk, art: [Art], mut v: ui.View<Msg>) {
+    let panel = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x0b0f14, 0.94)), radius: 8.0 })
+    let groups = d.groups()
+    v.col("grid", ui.Box { style: panel, pad: ui.Insets.all(GRID_PAD) }) { mut v =>
+        let pointed = ""
+        for g in 0..groups.len() { for i in 0..groups[g].names.len() { if v.is_hovered(tile_id(g, i, groups[g].names[i])) { pointed = d.name(groups[g].names[i]) } } }
+        v.row("how", ui.Box { h: .Fixed(HOW_HIGH), justify: .SpaceBetween }) { mut v =>
+            v.row("keys", ui.Box { w: .Hug, gap: 18.0 }) { mut v =>
+                for (what, does) in [("Click", "an enemy"), ("Right-click", "a teammate"), ("Click again", "to remove")] {
+                    v.row(what, ui.Box { w: .Hug, gap: 5.0 }) { mut v =>
+                        say_line(mut v, "what", what, 13.0, ui.FACE_MEDIUM, white())
+                        say_line(mut v, "does", does, 13.0, ui.FACE_REGULAR, soft())
+                    }
+                }
+            }
+            if pointed.is_empty() { say_line(mut v, "count", "${d.count_text(.Enemy)}, ${d.count_text(.Teammate)}", 13.0, ui.FACE_REGULAR, soft()) } else { say_line(mut v, "pointed", pointed, 13.0, ui.FACE_MEDIUM, white()) }
+        }
+        v.col("groups", ui.Box { gap: GROUP_GAP }) { mut v =>
+            for g in 0..groups.len() {
+                v.row_ix(g, ui.Box { h: .Fixed(group_high(groups[g])) }) { mut v =>
+                    v.col("title", ui.Box { w: .Fixed(GROUP_WIDE), pad: ui.Insets { left: 0.0, top: 8.0, right: 0.0, bottom: 0.0 } }) { mut v => say_line(mut v, "t", groups[g].title, 12.0, ui.FACE_REGULAR, soft()) }
+                    v.stack("tiles", ui.Box { w: .Fixed(tiles_wide()), h: .Fixed(group_high(groups[g])) }) { mut v =>
+                        if g < art.len() && !art[g].image.is_none() { v.image("faces", ui.Size.new(tiles_wide(), group_high(groups[g])), art[g].image) }
+                        v.col("rows", ui.Box { gap: TILE_GAP.to_f32() }) { mut v =>
+                            for row in 0..(groups[g].names.len() + TILES - 1) / TILES {
+                                v.row_ix(row, ui.Box { gap: TILE_GAP.to_f32() }) { mut v =>
+                                    for i in row * TILES..std.num.min((row + 1) * TILES, groups[g].names.len()) {
+                                        tile(d, groups[g].names[i], g < art.len() && i < art[g].drawn.len() && art[g].drawn[i], mut v)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn tile_id(group: u64, at: u64, name: str) -> ui.Id { ui.key("window").child("grid").child("groups").index(group).child("tiles").child("rows").index(at / TILES).child(name) }
+
+/// One hero. A pick is dark, with its side over the portrait in words and a color.
+priv fn tile(d: Desk, name: str, drawn: bool, mut v: ui.View<Msg>) {
+    let side = d.side_of(name)
+    let mark = if name == d.live.mine { "You" } else if side is .Some(s) { match s { .Enemy => "Enemy", .Teammate => "Team", .Banned => "Banned" } } else { "" }
+    let picked = !mark.is_empty()
+    let bg = if picked { ui.Color.from_rgb(0x0b0f14, 0.78) } else if drawn { ui.Color.clear() } else { raised() }
+    let tone = if mark == "Enemy" { lost() } else if mark == "Team" { won() } else { white() }
+    let style = v.style(ui.Style {
+        font: ui.Font.aligned(if picked { 12.0 } else { 9.0 }, ui.FACE_MEDIUM, .Center), pad: ui.Insets.xy(2.0, if picked { 8.0 } else { 10.0 }), radius: 3.0
+        bg: .Some(bg), color: .Some(white()), border_w: if mark == "Enemy" || mark == "Team" { 2.0 } else { 1.0 }, border: .Some(if mark == "Enemy" || mark == "Team" { tone } else { ui.Color.clear() })
+        hover_bg: .Some(if picked { bg } else { ui.Color.from_rgb(0xffffff, 0.12) }), hover_border: .Some(tone), pressed_bg: .Some(ui.Color.from_rgb(0x0b0f14, 0.6))
+    })
+    v.button_box(name, if picked { mark } else if drawn { "" } else { d.name(name) }, .Fixed(FACE_WIDE.to_f32()), .Fixed(FACE_HIGH.to_f32()), style, .Do(.Click(name.clone(), .Enemy)))
+    v.on_right_click(.Do(.Click(name.clone(), .Teammate)))
+    v.describe_label("${d.name(name)}${if picked { ", $mark" } else { "" }}")
+}

@@ -2,6 +2,8 @@
 namespace dota_pt
 
 const API: str = "https://api.opendota.com/api"
+/// OpenDota limits the requests from one address, by the minute and by the day.
+const LIMIT_REACHED: str = "OpenDota has a limit on requests, and it is used up for now. Try again later today or tomorrow"
 const PORTRAITS: str = "https://cdn.cloudflare.steamstatic.com/apps/dota2/images/dota_react/heroes"
 /// How many past matches to list, and how many of them to read in detail in one run. OpenDota
 /// allows 60 requests a minute without a key.
@@ -248,7 +250,7 @@ priv fn curl(program: str, path: str, method: str) -> str needs { std.sys.Proces
     let cmd = std.sys.command(program)
     for a in ["--silent", "--show-error", "--fail", "--proto", "=https", "--max-time", "60", "--request", method.clone(), "$API/$path"] { std.sys.arg(mut cmd, a) }
     let done = std.sys.Process.run(cmd) catch {
-        std.sys.Nonzero { output } => fail ImportFailed { why: "OpenDota did not answer: ${output.stderr.trim()}" }
+        std.sys.Nonzero { output } => fail ImportFailed { why: if output.stderr.contains(" 429") { LIMIT_REACHED } else { "OpenDota did not answer: ${output.stderr.trim()}" } }
         std.sys.IoError { kind, .. } => fail ImportFailed { why: "could not start $program: $kind" }
     }
     done.stdout.clone()

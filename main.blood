@@ -1,5 +1,6 @@
 /// The app: the overlay, the window and the tray icon. The overlay is small, transparent, above
-/// the game, lets every click through and never takes focus.
+/// the game and never takes focus. It lets clicks through, except on the draft helper's button and
+/// the heroes below it.
 namespace dota_pt
 
 /// `Do` is something the player did in the window. `Drag` moves an overlay.
@@ -24,6 +25,13 @@ struct App {
     helped: u64 = 0
     /// The player is in one of our own windows, which the draft helper would cover.
     ours: bool = false
+    /// Dota's window, once it was found.
+    room: Option<ui.Rect> = .None
+    /// The overlay takes clicks right now.
+    clicks: bool = false
+    /// The portraits for the open grid, once they were looked for.
+    art: Vec<Art> = []
+    art_asked: bool = false
     /// How far the corner of the overlay being moved is from the mouse.
     grip_x: f32 = 0.0
     grip_y: f32 = 0.0
@@ -88,7 +96,8 @@ fn declare_windows(a: App, mut sh: ui.app.Shell<Win, Msg>) {
         sh.window_with(.MoveHelper, "dota-pt move draft helper", above(HELPER, h.help_x, h.help_y, false, true))
     } else if a.helping() {
         // The same window as the overlay's, because another one takes 25 MB more.
-        sh.window_with(.Overlay, "dota-pt overlay", above(HELPER, h.help_x, h.help_y, true, !a.ours))
+        let (at, size) = a.helper_box()
+        sh.window_with(.Overlay, "dota-pt overlay", above(size, at.x, at.y, true, !a.ours))
     } else if a.desk.overlay && (!a.desk.open || h.status is .Playing(_)) {
         // It is above every window, so without a match it would only cover ours.
         sh.window_with(.Overlay, "dota-pt overlay", above(h.size, h.x, h.y, true, true))
@@ -100,7 +109,8 @@ fn declare_windows(a: App, mut sh: ui.app.Shell<Win, Msg>) {
     sh.every("refresh", std.time.millis(100), .Refresh)
 }
 
-/// A window above every other one. Clicks go through it, unless the player is moving it.
+/// A window above every other one. It opens with clicks going through it or not. For the draft
+/// helper, `ScreenSys.clicks` changes that later.
 priv fn above(size: ui.Size, x: f32, y: f32, through: bool, visible: bool) -> ui.app.WindowSpec {
     ui.app.WindowSpec { kind: .OverlayHud { size, origin: .Some(ui.app.Point.new(x, y)), ignores_mouse: through, visible } }
 }
@@ -243,7 +253,11 @@ fn refresh(mut a: App, feed: std.sync.Shared<std.sync.Mutex<Feed>>, jobs: std.sy
         if !was_picking { place_helper(mut a) }
         a.ours = ScreenSys.ours() != 0
         if a.helped != a.desk.rev { a.hud.help = a.desk.help(); a.helped = a.desk.rev }
-    } else if a.hud.help is .Some(_) { a.hud.help = .None; a.helped = 0 }
+    } else {
+        if a.hud.help is .Some(_) { a.hud.help = .None; a.helped = 0 }
+        a.desk.grid = false
+    }
+    take_clicks(mut a)
     if open { show_any(mut a) }
     match tray_choice() {
         .Some(.OpenAny) => show_any(mut a)
@@ -257,11 +271,46 @@ fn refresh(mut a: App, feed: std.sync.Shared<std.sync.Mutex<Feed>>, jobs: std.sy
 
 /// Puts the draft helper where the player left it, or else in the middle below Dota's pick bar.
 fn place_helper(mut a: App) needs { ScreenSys } {
-    if a.settings.helper_at is .Some(at) { a.hud.help_x = at.0; a.hud.help_y = at.1; return }
     let place: [i32; 4] = [0, 0, 0, 0]
-    let found = ScreenSys.place(mut place) != 0
-    a.hud.help_x = if found { place[0].to_f32() + (place[2].to_f32() - HELPER.w) / 2.0 } else { a.hud.x }
-    a.hud.help_y = if found { place[1].to_f32() + place[3].to_f32() * BELOW_BAR } else { a.hud.y }
+    a.room = if ScreenSys.place(mut place) != 0 { .Some(ui.Rect.new(place[0].to_f32(), place[1].to_f32(), place[2].to_f32(), place[3].to_f32())) } else { .None }
+    if a.settings.helper_at is .Some(at) { a.hud.help_x = at.0; a.hud.help_y = at.1; return }
+    a.hud.help_x = if a.room is .Some(r) { r.x + (r.w - HELPER.w) / 2.0 } else { a.hud.x }
+    a.hud.help_y = if a.room is .Some(r) { r.y + r.h * BELOW_BAR } else { a.hud.y }
+}
+
+/// Lets the overlay take clicks only while the mouse is at the draft helper's button or the grid is
+/// open. All others belong to Dota.
+fn take_clicks(mut a: App) needs { ScreenSys } {
+    let want = a.helping() && a.desk.grid
+    if a.helping() && !want {
+        let at: [i32; 2] = [0, 0]
+        want = ScreenSys.mouse(mut at) != 0 && a.at_button(at[0].to_f32(), at[1].to_f32())
+    }
+    if want != a.clicks { ScreenSys.clicks(if want { 1 } else { 0 }); a.clicks = want }
+}
+
+/// Puts the portraits on the graphics card while the grid is open, and takes them off after that.
+fn show_art(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { std.sys.Fs, ui.WindowHost } {
+    let open = a.helping() && a.desk.grid
+    if open == a.art_asked { return }
+    a.art_asked = open
+    if !open {
+        let old = a.art.map { x => x.image }
+        a.art = []
+        let _done = r.with_window(.Overlay) { mut sh => for id in old { sh.release_image(id) } }
+        return
+    }
+    let order = load_portraits(std.path.join(a.desk.dir, "portraits.json")).map { p => p.name.clone() }
+    let faces = load_faces(a.desk.dir)
+    if faces.is_empty() { return }
+    let sheets = a.desk.groups().map { g => sheet_of(g.names, order, faces) }
+    let art: Vec<Art> = []
+    let there = r.with_window(.Overlay) { mut sh =>
+        for s in sheets { art.push(Art { image: sh.upload_image(s.pixels, s.wide, s.high), drawn: s.drawn.clone() }) }
+    }
+    if !there { a.art_asked = false; return }
+    a.art = move art
+    r.invalidate(.Overlay)
 }
 
 /// Where the names below the pick bar end, as a share of the screen's height.
@@ -317,7 +366,7 @@ fn toggle_overlay(mut a: App) needs { TraySys } {
 }
 
 fn start_job(a: App, jobs: std.sync.Shared<std.sync.Mutex<Jobs>>, job: Job) {
-    let (friend_id, portraits) = (a.settings.friend_id, a.settings.read_screen)
+    let (friend_id, portraits) = (a.settings.friend_id, a.settings.read_screen || a.settings.helper)
     std.sync.Shared.with_mutex(jobs, { mut j => if !j.busy { j.want = .Some(job); j.friend_id = friend_id; j.portraits = portraits } })
 }
 
@@ -411,7 +460,7 @@ fn run(move app: App, listener: std.os.Fd) needs { std.sys.Env, std.sys.Fs, std.
             { id, a, mut v =>
                 match id {
                     .Desk => draw_desk(a.desk, mut v)
-                    .Overlay => if a.helping() { draw_help(a.hud, mut v) } else { draw(a.hud, mut v) }
+                    .Overlay => if a.helping() { draw_help(a, mut v) } else { draw(a.hud, mut v) }
                     .MoveOverlay => draw_mover(id, "Match overlay", mut v)
                     .MoveHelper => draw_mover(id, "Draft helper", mut v)
                 }
@@ -429,7 +478,7 @@ fn run(move app: App, listener: std.os.Fd) needs { std.sys.Env, std.sys.Fs, std.
                 // A window that is still opening has no field to go to.
                 if a.shown > SETTLED && a.desk.focus is .Some(side) { cmds.focus(field_id(side)); a.desk.focus = .None }
             },
-        ) {}
+        ) { show_art(mut r, mut app) }
         std.sync.Shared.with_mutex(feed, { mut f => f.closing = true })
         r.close()
         TraySys.close()

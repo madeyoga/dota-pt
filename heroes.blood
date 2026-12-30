@@ -1,9 +1,5 @@
-/// What the hero comparison needs: each hero's results by rank and against every other hero.
+/// What the hero comparison needs: each hero's results by rank, and with and against the others.
 namespace dota_pt
-
-/// Results against one other hero, from professional matches of the last year.
-@derive(std.Json, Copy)
-pub struct Against { hero_id: i64, games_played: i64, wins: i64 }
 
 @derive(std.Json)
 pub struct Hero {
@@ -11,6 +7,8 @@ pub struct Hero {
     /// As in Dota's files, without the prefix.
     name: str
     label: str
+    /// `str`, `agi`, `int`, or `all` for a universal hero.
+    attribute: str = ""
     /// OpenDota's tags, such as `Disabler`.
     tags: Vec<str> = []
     /// Public matches and wins by rank, Herald first and Immortal last. OpenDota leaves Immortal
@@ -19,7 +17,6 @@ pub struct Hero {
     wins: Vec<i64> = []
     /// Matches seen in the safe lane, mid and offlane.
     lanes: Vec<i64> = []
-    against: Vec<Against> = []
 }
 
 @derive(std.Json)
@@ -29,6 +26,7 @@ pub struct HeroData {
     /// The player's rank, 1 for Herald to 8 for Immortal, or 0 when not known.
     rank: i64 = 0
     heroes: Vec<Hero> = []
+    pairs: Pairs = Pairs {}
 }
 
 @derive(std.Json)
@@ -51,9 +49,12 @@ pub fn load_heroes(path: str) -> HeroData needs { std.sys.Fs } {
     saved ?? HeroData {}
 }
 
-/// Whether every hero has matchups, and none of it is old.
-pub fn HeroData.is_fresh(d: HeroData, now: i64) -> bool {
-    !d.heroes.is_empty() && now - d.fetched < REFRESH_AFTER && d.heroes.find_index { h => h.against.is_empty() } is .None
+/// Whether everything is there and none of it is old.
+pub fn HeroData.is_fresh(d: HeroData, now: i64) -> bool { d.has_heroes(now) && d.pairs.is_fresh(now) }
+
+/// Whether the heroes themselves are. A file from an earlier version has no attributes.
+priv fn HeroData.has_heroes(d: HeroData, now: i64) -> bool {
+    !d.heroes.is_empty() && now - d.fetched < REFRESH_AFTER && d.heroes.find_index { h => h.attribute.is_empty() } is .None
 }
 
 pub fn parse_heroes(stats: str, lanes: [str]) -> Vec<Hero> fails { std.json.Bad } {
@@ -64,6 +65,7 @@ pub fn parse_heroes(stats: str, lanes: [str]) -> Vec<Hero> fails { std.json.Bad 
             id: h.i64_or("id", 0)?
             name: h.str_or("name", "")?.replace("npc_dota_hero_", "")
             label: h.str_or("localized_name", "")?
+            attribute: h.str_or("primary_attr", "all")?
             lanes: [0, 0, 0]
         }
         if h.opt_field("roles")? is .Some(found) {
@@ -89,30 +91,26 @@ pub fn parse_heroes(stats: str, lanes: [str]) -> Vec<Hero> fails { std.json.Bad 
     out
 }
 
-/// Downloads everything, one hero at a time. The file is saved as it grows, so an interrupted
-/// download continues where it stopped.
+/// Downloads what is missing or old. The file is saved in between, so an interrupted download
+/// continues where it stopped.
 pub fn update_heroes(path: str, friend_id: i64) needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, Web } fails { ImportFailed, std.sys.IoError } {
     let now = std.sys.Clock.wall().ns / 1_000_000_000
     let data = load_heroes(path)
-    if data.heroes.is_empty() || now - data.fetched >= REFRESH_AFTER {
+    if !data.has_heroes(now) {
         let stats = fetch("heroStats")?
         // OpenDota cuts the full list short, so ask for one lane at a time.
         let lanes: Vec<str> = []
         for lane in 1..4 { lanes.push(fetch("scenarios/laneRoles?lane_role=$lane")?) }
-        let heroes = parse_heroes(stats, lanes) catch { std.json.Bad { .. } => fail unreadable("hero results") }
-        data = HeroData { fetched: now, heroes }
+        data.heroes = parse_heroes(stats, lanes) catch { std.json.Bad { .. } => fail unreadable("hero results") }
+        data.fetched = now
         if friend_id > 0 {
             let profile = std.json.decode<Profile>(fetch("players/$friend_id")?) catch { std.json.Bad { .. } => Profile {}, _ => ? }
             data.rank = (profile.rank_tier ?? 0) / 10
         }
+        write_whole(path, std.json.encode(data))?
     }
-    let total = data.heroes.len()
-    for i in 0..total {
-        if !data.heroes[i].against.is_empty() { continue }
-        if i % 10 == 0 { say("  ${i} of $total heroes") }
-        pace()
-        let text = fetch("heroes/${data.heroes[i].id}/matchups")?
-        data.heroes[i].against = std.json.decode<Vec<Against>>(text) catch { std.json.Bad { .. } => fail unreadable("matchups") }
+    if !data.pairs.is_fresh(now) {
+        data.pairs = fetch_pairs(data.rank, data.heroes, now)?
         write_whole(path, std.json.encode(data))?
     }
 }

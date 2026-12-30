@@ -157,25 +157,28 @@ pub struct Judged {
     /// The estimated chance to win with this hero. How strong the other picks are on their own is
     /// left out: it is the same for each hero, and would make this look like a prediction.
     chance: f64
-    /// What the matchups alone add, in log odds.
+    /// What the matchups against the enemies alone add, in log odds.
     matchups: f64
     good: Vec<str>
     bad: Vec<str>
-    /// The enemies in `good` and in `bad`.
-    beats: Vec<str>
-    loses_to: Vec<str>
+    /// The enemies in `good` and in `bad`, and then the teammates.
+    beats: Vec<str> = []
+    loses_to: Vec<str> = []
+    suits: Vec<str> = []
+    clashes: Vec<str> = []
     games: i64
     wins: i64
     /// Already picked or banned.
     taken: bool
 }
 
-/// Matchup results move toward "no effect" as if this many even games were added.
-const CAUTION: f64 = 200.0
-/// The same for the player's own results, which only count from `ENOUGH_GAMES` games.
+/// The player's own results move toward the average as if this many games were added. They only
+/// count from `ENOUGH_GAMES` games.
 const OWN_CAUTION: f64 = 50.0
-/// Smaller effects than this, in log odds, are not worth a line.
+/// Smaller effects than this, in log odds, are not worth a line: about 1% against an opponent and
+/// 0.5% with a teammate, where effects are smaller.
 const WORTH_SAYING: f64 = 0.04
+const WORTH_SAYING_WITH: f64 = 0.02
 
 fn logit(p: f64) -> f64 { std.f64.ln(p / (1.0 - p)) }
 fn chance_of(x: f64) -> f64 { 1.0 / (1.0 + std.f64.exp(-x)) }
@@ -188,24 +191,6 @@ fn Hero.rate_at(h: Hero, rank: u64) -> f64 {
         if rank == 0 || i + 1 == rank || (rank == 7 && i >= 6) { picks = picks + h.picks[i]; wins = wins + h.wins[i] }
     }
     (wins.to_f64() + 50.0) / (picks.to_f64() + 100.0)
-}
-
-fn Hero.pro_rate(h: Hero) -> f64 {
-    let (games, wins) = (0i64, 0i64)
-    for a in h.against { games = games + a.games_played; wins = wins + a.wins }
-    (wins.to_f64() + 50.0) / (games.to_f64() + 100.0)
-}
-
-/// Results of a hero against one other.
-@derive(Copy)
-pub struct Edge { games: i64, wins: i64, shift: f64 }
-
-/// How much better or worse than expected `h` does against `e`, in log odds.
-fn edge(h: Hero, e: Hero) -> Edge {
-    let (games, wins) = (0i64, 0i64)
-    for a in h.against { if a.hero_id == e.id { games = a.games_played; wins = a.wins } }
-    let expected = chance_of(logit(h.pro_rate()) - logit(e.pro_rate()))
-    Edge { games, wins, shift: logit((wins.to_f64() + CAUTION * expected) / (games.to_f64() + CAUTION)) - logit(expected) }
 }
 
 fn Hero.is_a(h: Hero, tag: str) -> bool { h.tags.contains(tag) }
@@ -234,13 +219,15 @@ fn shares_lane(role: Role, other: Role) -> bool {
     }
 }
 
+/// The hero at `at` in the list, and what it does to another one.
 @derive(Copy)
-priv struct Matchup { at: u64, lane: bool, edge: Edge }
+priv struct Matchup { at: u64, friend: bool = false, lane: bool = false, edge: Edge }
 
 /// Rates one hero against the draft.
-fn judge(h: Hero, role: Role, rank: u64, draft: [Pick], heroes: [Hero], records: [MatchRecord]) -> Judged {
+fn judge(h: Hero, role: Role, rank: u64, draft: [Pick], data: HeroData, records: [MatchRecord]) -> Judged {
+    let heroes = data.heroes.view_of()
     let base = h.rate_at(rank)
-    let out = Judged { name: h.name.clone(), label: h.label.clone(), chance: 0.0, matchups: 0.0, good: [], bad: [], beats: [], loses_to: [], games: 0, wins: 0, taken: false }
+    let out = Judged { name: h.name.clone(), label: h.label.clone(), chance: 0.0, matchups: 0.0, good: [], bad: [], games: 0, wins: 0, taken: false }
     for r in records {
         if r.hero != h.name || r.role != role.key() { continue }
         if r.won is .Some(w) { out.games = out.games + 1; if w { out.wins = out.wins + 1 } }
@@ -251,10 +238,11 @@ fn judge(h: Hero, role: Role, rank: u64, draft: [Pick], heroes: [Hero], records:
     for p in draft {
         if p.name == h.name { out.taken = true }
         let .Some(at) = heroes.find_index { x => x.name == p.name } else { continue }
-        if p.side == .Teammate { allies.push(at) }
-        if p.side == .Enemy { seen.push(Matchup { at, lane: shares_lane(role, p.role), edge: edge(h, heroes[at]) }) }
+        let friend = p.side == .Teammate
+        if friend { allies.push(at) }
+        if p.side != .Banned { seen.push(Matchup { at, friend, lane: if friend { lane_of(role) == lane_of(p.role) } else { shares_lane(role, p.role) }, edge: data.pairs.edge(h.id, heroes[at].id, friend) }) }
     }
-    // The lane first, then the largest effect.
+    // The own lane first, then the largest effect.
     seen.sort_by { a, b =>
         if a.lane != b.lane { return if a.lane { std.Ordering.Less } else { std.Ordering.Greater } }
         let (x, y) = (std.f64.abs(a.edge.shift), std.f64.abs(b.edge.shift))
@@ -262,11 +250,16 @@ fn judge(h: Hero, role: Role, rank: u64, draft: [Pick], heroes: [Hero], records:
     }
     for s in seen {
         odds = odds + s.edge.shift
-        out.matchups = out.matchups + s.edge.shift
-        if std.f64.abs(s.edge.shift) <= WORTH_SAYING { continue }
-        let well = s.edge.shift > 0.0
-        let line = "${heroes[s.at].label}${if s.lane { " in lane" } else { "" }}: ${percent(s.edge.wins.to_f64() / s.edge.games.to_f64())} of ${s.edge.games} games"
-        if well { out.good.push(line); out.beats.push(heroes[s.at].label.clone()) } else { out.bad.push(line); out.loses_to.push(heroes[s.at].label.clone()) }
+        if !s.friend { out.matchups = out.matchups + s.edge.shift }
+        if std.f64.abs(s.edge.shift) <= (if s.friend { WORTH_SAYING_WITH } else { WORTH_SAYING }) { continue }
+        let label = heroes[s.at].label.clone()
+        let line = "${if s.friend { "With " } else { "" }}$label${if s.lane { " in lane" } else { "" }}: ${effect_text(s.edge.shift)}, ${grouped(s.edge.games)} games"
+        match (s.edge.shift > 0.0, s.friend) {
+            (true, false) => { out.good.push(line); out.beats.push(label) }
+            (false, false) => { out.bad.push(line); out.loses_to.push(label) }
+            (true, true) => { out.good.push(line); out.suits.push(label) }
+            (false, true) => { out.bad.push(line); out.clashes.push(label) }
+        }
     }
     if allies.len() >= 2 {
         for (tag, need) in [("Disabler", "stun or other disable"), ("Durable", "tanky hero")] {
@@ -282,10 +275,10 @@ fn judge(h: Hero, role: Role, rank: u64, draft: [Pick], heroes: [Hero], records:
 
 /// Rates `names`, or every hero that fits the role when there are none. The best come first and
 /// the ones already picked last.
-pub fn compare(names: [str], role: Role, rank: u64, draft: [Pick], heroes: [Hero], records: [MatchRecord]) -> Vec<Judged> {
+pub fn compare(names: [str], role: Role, rank: u64, draft: [Pick], data: HeroData, records: [MatchRecord]) -> Vec<Judged> {
     let out: Vec<Judged> = []
-    for h in heroes {
-        if if names.is_empty() { fits(h, role) } else { has(names, h.name) } { out.push(judge(h, role, rank, draft, heroes, records)) }
+    for h in data.heroes {
+        if if names.is_empty() { fits(h, role) } else { has(names, h.name) } { out.push(judge(h, role, rank, draft, data, records)) }
     }
     out.sort_by { a, b =>
         if a.taken != b.taken { return if a.taken { std.Ordering.Greater } else { std.Ordering.Less } }
@@ -295,14 +288,14 @@ pub fn compare(names: [str], role: Role, rank: u64, draft: [Pick], heroes: [Hero
 }
 
 /// Up to eight heroes that `hero` does well against and eight that it struggles against, side by
-/// side: name, win rate and games of each, with an empty cell between.
-pub fn matchup_rows(hero: str, heroes: [Hero]) -> Vec<Vec<str>> {
+/// side: name, effect and games of each, with an empty cell between. Or the same for teammates.
+pub fn matchup_rows(hero: str, data: HeroData, friends: bool) -> Vec<Vec<str>> {
+    let heroes = data.heroes.view_of()
     let .Some(at) = heroes.find_index { h => h.name == hero } else { return [] }
     let seen: Vec<Matchup> = []
     for i in 0..heroes.len() {
-        if i == at { continue }
-        let e = edge(heroes[at], heroes[i])
-        if e.games > 0 { seen.push(Matchup { at: i, lane: false, edge: e }) }
+        let e = data.pairs.edge(heroes[at].id, heroes[i].id, friends)
+        if e.games > 0 { seen.push(Matchup { at: i, edge: e }) }
     }
     seen.sort_by { a, b => if a.edge.shift > b.edge.shift { std.Ordering.Less } else if a.edge.shift < b.edge.shift { std.Ordering.Greater } else { std.Ordering.Equal } }
     let (good, bad): (Vec<Vec<str>>, Vec<Vec<str>>) = ([], [])
@@ -322,9 +315,7 @@ pub fn matchup_rows(hero: str, heroes: [Hero]) -> Vec<Vec<str>> {
     out
 }
 
-priv fn Matchup.cells(s: Matchup, heroes: [Hero]) -> Vec<str> {
-    [heroes[s.at].label.clone(), percent(s.edge.wins.to_f64() / s.edge.games.to_f64()), "${s.edge.games}"]
-}
+priv fn Matchup.cells(s: Matchup, heroes: [Hero]) -> Vec<str> { [heroes[s.at].label.clone(), effect_text(s.edge.shift), grouped(s.edge.games)] }
 
 /// The first letters of a name with several words, such as `qop`, or empty.
 fn initials(label: str) -> str {

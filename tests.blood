@@ -523,13 +523,19 @@ test "splits damage and finds quiet deaths in an imported match" {
 }
 
 test "reads hero results by rank and lane" {
-    let heroes = parse_heroes(r#"[{"id":1,"name":"npc_dota_hero_antimage","localized_name":"Anti-Mage","roles":["Carry"],"1_pick":10,"1_win":4,"8_pick":2,"8_win":1}]"#, [r#"[{"hero_id":1,"lane_role":1,"time":900,"games":"27","wins":"18"},{"hero_id":1,"lane_role":1,"time":1800,"games":"3","wins":"1"}]"#, r#"[{"hero_id":1,"lane_role":4,"time":900,"games":"1","wins":"0"}]"#])?
-    assert heroes.len() == 1 && heroes[0].name == "antimage" && heroes[0].label == "Anti-Mage" && heroes[0].tags == ["Carry"]
+    let heroes = parse_heroes(r#"[{"id":1,"name":"npc_dota_hero_antimage","localized_name":"Anti-Mage","primary_attr":"agi","roles":["Carry"],"1_pick":10,"1_win":4,"8_pick":2,"8_win":1}]"#, [r#"[{"hero_id":1,"lane_role":1,"time":900,"games":"27","wins":"18"},{"hero_id":1,"lane_role":1,"time":1800,"games":"3","wins":"1"}]"#, r#"[{"hero_id":1,"lane_role":4,"time":900,"games":"1","wins":"0"}]"#])?
+    assert heroes.len() == 1 && heroes[0].name == "antimage" && heroes[0].label == "Anti-Mage" && heroes[0].attribute == "agi" && heroes[0].tags == ["Carry"]
     assert heroes[0].picks == [10, 0, 0, 0, 0, 0, 0, 2] && heroes[0].wins[0] == 4 && heroes[0].lanes == [30, 0, 0]
     assert !HeroData { fetched: 100, heroes: heroes.clone() }.is_fresh(200)
-    heroes[0].against.push(Against { hero_id: 2, games_played: 1, wins: 1 })
-    let d = HeroData { fetched: 100, heroes }
+    let d = HeroData { fetched: 100, heroes, pairs: Pairs { until: 100, matches: 5 } }
     assert d.is_fresh(200) && !d.is_fresh(100 + 15 * 86400)
+    // A file from before the attributes and the pairs still loads, and is due.
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/d")?
+        write_whole("/d/heroes.json", r#"{"fetched":100,"rank":5,"heroes":[{"id":1,"name":"axe","label":"Axe","tags":[],"picks":[9],"wins":[4],"lanes":[1,2,3],"against":[{"hero_id":2,"games_played":9,"wins":4}]}]}"#)?
+        let old = load_heroes("/d/heroes.json")
+        assert old.rank == 5 && old.heroes.len() == 1 && old.heroes[0].attribute.is_empty() && !old.is_fresh(200)
+    }
 }
 
 test "says why last hits are missing" {
@@ -541,52 +547,146 @@ test "says why last hits are missing" {
     assert missing_stats(r#"{"provider":{},"map":{}}"#).contains("provider, map. If you have not restarted Dota")
 }
 
-priv fn hero(id: i64, name: str, label: str, tags: str, wins: i64, against: [Against]) -> Hero {
-    let list: Vec<Against> = []
-    for a in against { list.push(a) }
-    Hero { id, name: name.clone(), label: label.clone(), tags: [tags.clone()], picks: [1000], wins: [wins], lanes: [0, 50, 0], against: move list }
+priv fn hero(id: i64, name: str, label: str, tags: str, wins: i64) -> Hero {
+    Hero { id, name: name.clone(), label: label.clone(), tags: [tags.clone()], picks: [1000], wins: [wins], lanes: [0, 50, 0] }
 }
 
-/// Each wins half of its matches in all.
-priv fn some_heroes() -> Vec<Hero> {
-    [
-        hero(1, "lina", "Lina", "Nuker", 500, [Against { hero_id: 2, games_played: 400, wins: 260 }, Against { hero_id: 3, games_played: 100, wins: 50 }, Against { hero_id: 9, games_played: 200, wins: 40 }])
-        hero(2, "zuus", "Zeus", "Nuker", 520, [Against { hero_id: 1, games_played: 400, wins: 140 }, Against { hero_id: 3, games_played: 100, wins: 60 }, Against { hero_id: 9, games_played: 100, wins: 100 }])
-        hero(3, "axe", "Axe", "Durable", 480, [Against { hero_id: 1, games_played: 100, wins: 50 }, Against { hero_id: 2, games_played: 100, wins: 40 }, Against { hero_id: 9, games_played: 20, wins: 20 }])
-    ]
+priv fn some_heroes() -> Vec<Hero> { [hero(1, "lina", "Lina", "Nuker", 500), hero(2, "zuus", "Zeus", "Nuker", 520), hero(3, "axe", "Axe", "Durable", 480)] }
+
+/// OpenDota's answer about them and a fourth hero, 9. Each wins half of its matches in all.
+const PAIRS: str = r#"{"rows":[{"k":0,"a":1,"s":"2 4000 2600,3 1000 500,9 2000 400"},{"k":0,"a":2,"s":"3 1000 600,9 1000 1000,77 5 5"},{"k":0,"a":3,"s":"9 200 200"},{"k":1,"a":1,"s":"2 3000 1500,3 3000 1800"},{"k":1,"a":2,"s":"3 3000 1350"}],"err":null}"#
+
+priv fn some_data() -> HeroData fails { std.json.Bad, std.Malformed, std.Overflow } {
+    let heroes = some_heroes()
+    heroes.push(hero(9, "io", "Io", "Support", 500))
+    let pairs = new_pairs(5, heroes, 1)
+    let met = pairs.add(std.json.decode<PairAnswer>(PAIRS)?)?
+    assert met == 9200 / 25 && pairs.matches == met
+    HeroData { fetched: 1, heroes: some_heroes(), pairs }
 }
 
 priv fn names_of(list: [Judged]) -> Vec<str> { [j.name.clone() for j in list] }
 
 test "compares heroes with the picks so far" {
-    let heroes = some_heroes()
+    let data = some_data()?
     // With no picks, only the win rates count.
-    assert names_of(compare([], .Mid, 0, [], heroes, [])) == ["zuus", "lina", "axe"]
+    assert names_of(compare([], .Mid, 0, [], data, [])) == ["zuus", "lina", "axe"]
     let zeus = Pick { name: "zuus", side: .Enemy, role: .Mid }
-    let against = compare([], .Mid, 0, [zeus], heroes, [])
+    let against = compare([], .Mid, 0, [zeus.clone()], data, [])
     assert names_of(against) == ["lina", "axe", "zuus"] && against[2].taken && !against[0].taken
-    assert against[0].good == ["Zeus in lane: 65% of 400 games"] && against[0].bad.is_empty()
-    assert against[1].matchups < 0.0 && against[1].bad == ["Zeus in lane: 40% of 100 games"]
-    // Two teammates without a tanky hero: Axe is one.
-    let team = [Pick { name: "zuus", side: .Teammate, role: .Mid }, Pick { name: "lina", side: .Teammate, role: .Mid }]
-    assert compare(["axe"], .Mid, 0, team, heroes, [])[0].good == ["Gives the team a tanky hero, which it lacks"]
+    assert against[0].good == ["Zeus in lane: +12.0%, 4,000 games"] && against[0].bad.is_empty() && against[0].beats == ["Zeus"]
+    assert against[1].matchups < 0.0 && against[1].bad == ["Zeus in lane: −5.0%, 1,000 games"]
+    // Without the downloaded pairs, the win rates are left.
+    assert names_of(compare([], .Mid, 0, [zeus], HeroData { heroes: some_heroes() }, [])) == ["lina", "axe", "zuus"]
+}
+
+test "teammates count too, less than enemies do" {
+    let data = some_data()?
+    let team = [Pick { name: "zuus", side: .Teammate, role: .Carry }, Pick { name: "lina", side: .Teammate, role: .Offlane }]
+    let axe = compare(["axe"], .Mid, 0, team, data, [])[0].clone()
+    assert axe.good == ["With Lina: +4.6%, 3,000 games", "Gives the team a tanky hero, which it lacks"] && axe.bad == ["With Zeus: −2.3%, 3,000 games", "Team still has no stun or other disable"]
+    assert axe.suits == ["Lina"] && axe.clashes == ["Zeus"] && axe.beats.is_empty() && axe.matchups == 0.0
+    // Better than without them, because Lina helps more than Zeus hurts.
+    assert axe.chance > compare(["axe"], .Mid, 0, [], data, [])[0].chance
+    assert compare(["lina"], .Carry, 0, [Pick { name: "axe", side: .Teammate, role: .HardSupport }], data, [])[0].good == ["With Axe in lane: +4.6%, 3,000 games"]
+}
+
+test "asks OpenDota for pairs until there are enough matches" {
+    assert pairs_question(7, 100, 200).contains("start_time >= 100 and start_time < 200") && pairs_question(7, 1, 2).contains("avg_rank_tier >= 70 and avg_rank_tier < 90")
+    let jobs = std.sync.Shared.new_mutex<Jobs>(Jobs {})
+    defer std.sync.Shared.release_mutex(move jobs)
+    provide { std.sys.Clock.Test, JobLines(jobs.share()), FakePairs } {
+        // Every answer has 240 matches here, so it stops at the limit of questions or of days.
+        let p = fetch_pairs(5, some_heroes(), 100 * 86400)?
+        assert p.matches % 240 == 0 && p.matches >= 240 * 4 && p.until - p.from <= OLDEST + 4 * 86400 && p.rank_text() == "Legend"
+        assert p.edge(1, 2, false).games % 4000 == 0 && p.edge(1, 2, false).games == p.edge(2, 1, false).games && std.f64.abs(p.edge(1, 2, false).shift + p.edge(2, 1, false).shift) < 0.000001
+        // An answer that says there is nothing, and one that refuses.
+        let none = try { let _p = fetch_pairs(6, some_heroes(), 100 * 86400)?; "" } catch { ImportFailed { why } => why.clone() }
+        assert none.contains("no recent ranked matches at Ancient")
+        let limited = try { let _p = fetch_pairs(3, some_heroes(), 100 * 86400)?; "" } catch { ImportFailed { why } => why.clone() }
+        assert limited == LIMIT_REACHED
+    }
+}
+
+/// Answers questions about pairs at Legend, has nothing at Ancient, and refuses others.
+priv layer FakePairs(): Web {
+    fn send(path: str, _method: str) -> str fails { ImportFailed } {
+        if path.contains("%3E%3D%2050") { return PAIRS.clone() }
+        if path.contains("%3E%3D%2060") { return r#"{"rows":[]}"# }
+        fail ImportFailed { why: LIMIT_REACHED }
+    }
+    fn portraits(_names: [str], _folder: str) fails { ImportFailed } {}
 }
 
 test "the player's own results count from 20 games" {
-    let heroes = some_heroes()
+    let data = some_data()?
     let records: Vec<MatchRecord> = []
     for i in 0u64..19 { records.push(MatchRecord { id: "$i", hero: "axe", role: "mid", won: .Some(true) }) }
     records.push(MatchRecord { id: "50", hero: "axe", role: "carry", won: .Some(true) })
-    let few = compare(["axe"], .Mid, 0, [], heroes, records)
+    let few = compare(["axe"], .Mid, 0, [], data, records)
     assert few[0].games == 19 && few[0].chance < 0.5
     records.push(MatchRecord { id: "51", hero: "axe", role: "mid", won: .Some(true) })
-    assert compare(["axe"], .Mid, 0, [], heroes, records)[0].chance > 0.6
+    assert compare(["axe"], .Mid, 0, [], data, records)[0].chance > 0.6
 }
 
-test "lists the best and worst matchups side by side" {
-    assert matchup_rows("lina", some_heroes()) == [["Zeus", "65%", "400", "", "", "", ""]]
-    let zeus = matchup_rows("zuus", some_heroes())
-    assert zeus == [["Axe", "60%", "100", "", "Lina", "35%", "400"]] && matchup_rows("nobody", some_heroes()).is_empty()
+test "lists the best and worst heroes against and with one" {
+    let data = some_data()?
+    assert matchup_rows("lina", data, false) == [["Zeus", "+12.0%", "4,000", "", "", "", ""]]
+    assert matchup_rows("zuus", data, false) == [["Axe", "+5.0%", "1,000", "", "Lina", "−12.0%", "4,000"]] && matchup_rows("nobody", data, false).is_empty()
+    assert matchup_rows("axe", data, true) == [["Lina", "+4.6%", "3,000", "", "Zeus", "−2.3%", "3,000"]]
+}
+
+test "shortens a list of names to the room there is" {
+    assert short_list(["Axe", "Io", "Zeus"], 200.0) == "Axe, Io, Zeus" && short_list(["Axe", "Io", "Zeus"], 64.0) == "Axe, Io +1"
+    assert short_list(["Centaur Warrunner", "Io"], 30.0) == "Centaur Warrunner +1" && short_list([], 30.0).is_empty()
+}
+
+test "clicks in the grid add, move and remove picks" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        let data = some_data()?
+        for (i, key) in [(0u64, "int"), (1u64, "int"), (2u64, "str")] { data.heroes[i].attribute = key.clone() }
+        let d = Desk { dir: "/d", usual: .Some(.Mid) }
+        write_whole("/d/heroes.json", std.json.encode(data))?
+        d.follow(Draft { picking: true, open: true, count: 1 })
+        // As in Dota, by attribute and then by name.
+        assert d.groups().map { g => g.title.clone() } == ["Strength", "Intelligence"] && d.groups()[1].names == ["lina", "zuus"]
+        let _a = d.act(.Click("zuus", .Enemy), 0)
+        let _b = d.act(.Click("lina", .Teammate), 0)
+        assert d.side_of("zuus") == Option<Side>.Some(.Enemy) && d.side_of("lina") == Option<Side>.Some(.Teammate) && d.side_of("axe") is .None
+        let .Some(help) = d.help() else { fail std.NotFound {} }
+        assert help.picks == "Against Zeus (mid). With Lina" && help.cards[0].name == "Axe" && help.cards[0].reasons == [("Weak vs", "Zeus"), ("Good with", "Lina")]
+        // The other button moves it, the same one takes it out.
+        let _c = d.act(.Click("zuus", .Teammate), 0)
+        let _e = d.act(.Click("lina", .Teammate), 0)
+        assert d.side_of("zuus") == Option<Side>.Some(.Teammate) && d.side_of("lina") is .None && d.side == Side.Enemy
+        // The player's own hero is no pick of someone else.
+        d.follow(Draft { picking: true, open: true, count: 1, mine: "axe" })
+        let _f = d.act(.Click("axe", .Enemy), 0)
+        assert d.side_of("axe") is .None
+    }
+}
+
+test "keeps the grid inside Dota's window and around the strip" {
+    let room = Option<ui.Rect>.Some(ui.Rect.new(0.0, 0.0, 1920.0, 1080.0))
+    // In the middle, at the left edge, at the right edge, and with no window known.
+    assert grid_left(582.0, 1156.0, room) == 382.0 && grid_left(20.0, 1156.0, room) == 0.0 && grid_left(1160.0, 1156.0, room) == 764.0
+    assert grid_left(582.0, 1156.0, .None) == 382.0
+    // A strip on another screen keeps its grid.
+    assert grid_left(2400.0, 1156.0, room) == 2000.0
+}
+
+test "puts the portraits where the grid has their heroes" {
+    let faces: Vec<u8> = []
+    put_face(mut faces, 2, [7u8 for _i in 0..FACE_BYTES])
+    put_face(mut faces, 0, [9u8 for _i in 0..FACE_BYTES])
+    assert faces.len() == FACE_BYTES * 3
+    let names: Vec<str> = ["h$i" for i in 0u64..20]
+    names[19] = "axe"
+    let sheet = sheet_of(names, ["h1", "lina", "axe"], faces)
+    assert sheet.wide == 18 * 59 - 3 && sheet.high == 67 && sheet.drawn[1] && sheet.drawn[19] && !sheet.drawn[0] && !sheet.drawn[2]
+    // Axe is the second in the second row, and h1 the second in the first.
+    assert sheet.pixels[(35 * sheet.wide + 59) * 4] == 7 && sheet.pixels[59 * 4] == 9 && sheet.pixels[0] == 0 && sheet.pixels[(34 * sheet.wide + 59) * 4] == 0
+    assert sheet_of(names, [], []).drawn == [false for _i in 0..20]
 }
 
 test "finds a hero from a part of the name" {
@@ -671,12 +771,12 @@ test "guesses the roles of a side together" {
         Hero { id: 5, name: "juggernaut", label: "Juggernaut", tags: ["Carry"], lanes: [567, 19, 18] }
     ]
     let draft: Vec<Pick> = [Pick { name: h.name.clone(), side: .Enemy, role: .Carry } for h in heroes]
-    guess_roles(mut draft, .Enemy, heroes)
+    guess_roles(mut draft, .Enemy, .Mid, heroes)
     assert draft.map { p => p.role } == [Role.Mid, .HardSupport, .Offlane, .SoftSupport, .Carry] || draft.map { p => p.role } == [Role.Mid, .SoftSupport, .Offlane, .HardSupport, .Carry]
     // A role the player chose stays, and nobody else gets it.
     draft[1].role = .Mid
     draft[1].fixed = true
-    guess_roles(mut draft, .Enemy, heroes)
+    guess_roles(mut draft, .Enemy, .Mid, heroes)
     assert draft[1].role == Role.Mid && draft[0].role != Role.Mid && draft[2].role == Role.Offlane && draft[4].role == Role.Carry
 }
 
@@ -714,7 +814,7 @@ test "keeps the heroes of each role and at most five enemies" {
     provide { std.sys.MemFs, std.sys.Clock.Test } {
         let d = Desk { dir: "/d", usual: .Some(.Mid) }
         let heroes = some_heroes()
-        for i in 4i64..9 { heroes.push(hero(i, "h$i", "H$i", "Nuker", 500, [])) }
+        for i in 4i64..9 { heroes.push(hero(i, "h$i", "H$i", "Nuker", 500)) }
         write_whole("/d/heroes.json", std.json.encode(HeroData { fetched: 1, heroes }))?
         d.show(.Heroes)
         for name in ["lina", "axe"] { let _w = d.act(.AddPool(name.clone()), 0) }
@@ -816,7 +916,7 @@ test "downloads portraits and keeps an older one that is missing" {
         let early = try { update_portraits("/d")?; false } catch { ImportFailed { .. } => true, std.sys.IoError { .. } => false }
         assert early
         let heroes = some_heroes()
-        heroes.push(hero(9, "../evil", "Evil", "", 500, []))
+        heroes.push(hero(9, "../evil", "Evil", "", 500))
         write_whole("/d/heroes.json", std.json.encode(HeroData { fetched: 1, heroes }))?
         write_whole("/d/portraits.json", r#"[{"name":"zuus","art":"00"}]"#)?
         update_portraits("/d")?
@@ -824,6 +924,9 @@ test "downloads portraits and keeps an older one that is missing" {
         assert all.map { p => p.name.clone() } == ["zuus", "lina", "axe"] || all.map { p => p.name.clone() } == ["zuus", "axe", "lina"]
         assert all[0].art == "00" && all[1].art.len() == 960
         assert std.sync.Shared.with_mutex(jobs, { j => j.line.starts_with("2 of 3 portraits") })
+        // The small copies are in the same order, with an empty place for the missing one.
+        let faces = load_faces("/d")
+        assert faces.len() == FACE_BYTES * 3 && faces[3] == 0 && faces[FACE_BYTES + 3] == 255
     }
 }
 
@@ -845,17 +948,17 @@ test "tells teammates from enemies on the screen" {
 test "fills the board from the screen, also with the window closed" {
     provide { std.sys.MemFs, std.sys.Clock.Test } {
         let d = Desk { dir: "/d", usual: .Some(.Mid) }
-        write_whole("/d/heroes.json", std.json.encode(HeroData { fetched: 1, heroes: some_heroes() }))?
+        write_whole("/d/heroes.json", std.json.encode(some_data()?))?
         write_whole("/d/pools.json", r#"[{"role":"mid","heroes":["lina"]}]"#)?
         let live = Draft { picking: true, open: true, count: 1, radiant: .Some(true) }
         d.follow(live)
         let .Some(empty) = d.help() else { fail std.NotFound {} }
-        assert !d.open && empty.title == "Your mid heroes" && empty.against == "No enemy picks yet" && empty.cards.map { c => c.name.clone() } == ["Lina"]
+        assert !d.open && empty.title == "Your mid heroes" && empty.picks == "No other picks yet" && empty.cards.map { c => c.name.clone() } == ["Lina"]
         live.seen = [Spotted { name: "zuus", left: false, x: 1200 }]
         d.follow(live)
         assert d.draft.map { p => p.name.clone() } == ["zuus"] && d.draft[0].side == Side.Enemy
         let .Some(help) = d.help() else { fail std.NotFound {} }
-        assert help.against.contains("Zeus")
+        assert help.picks == "Against Zeus (mid)" && help.cards[0].reasons == [("Good vs", "Zeus")]
         // Another hero in the same place takes over, and one the player removed stays away.
         live.seen = [Spotted { name: "axe", left: false, x: 1200 }]
         d.follow(live)

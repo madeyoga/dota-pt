@@ -124,6 +124,28 @@ int32_t dota_pt_screen_mouse(int32_t *out, size_t count) {
     return count >= 2 && GetCursorPos(&at) && counted(MonitorFromPoint(at, MONITOR_DEFAULTTONEAREST), at, out);
 }
 
+static BOOL CALLBACK look_for_overlay(HWND at, LPARAM found) {
+    DWORD process = 0;
+    WCHAR title[32];
+    GetWindowThreadProcessId(at, &process);
+    if (process != GetCurrentProcessId() || !GetWindowTextW(at, title, 32) || lstrcmpW(title, L"dota-pt overlay")) return TRUE;
+    *(HWND *)found = at;
+    return FALSE;
+}
+
+// Makes the overlay take clicks or let them through. Either way Dota stays the active window.
+void dota_pt_screen_clicks(int32_t on) {
+    HWND overlay = NULL;
+    EnumWindows(look_for_overlay, (LPARAM)&overlay);
+    if (!overlay) return;
+    // The two styles with which Blood opens a window that lets clicks through.
+    const LONG_PTR through = WS_EX_LAYERED | WS_EX_TRANSPARENT;
+    LONG_PTR style = GetWindowLongPtrW(overlay, GWL_EXSTYLE);
+    SetWindowLongPtrW(overlay, GWL_EXSTYLE, on ? style & ~through : style | through);
+    // Without DirectComposition, Windows shows such a window only after this.
+    if (!on && !(style & WS_EX_NOREDIRECTIONBITMAP)) SetLayeredWindowAttributes(overlay, 0, 255, LWA_ALPHA);
+}
+
 // Whether the player is in one of this app's own windows.
 int32_t dota_pt_screen_ours(void) {
     DWORD process = 0;
@@ -136,4 +158,5 @@ int64_t dota_pt_screen_copy(uint8_t *out, size_t len) { (void)out; (void)len; re
 int32_t dota_pt_screen_place(int32_t *out, size_t count) { (void)out; (void)count; return 0; }
 int32_t dota_pt_screen_mouse(int32_t *out, size_t count) { (void)out; (void)count; return 0; }
 int32_t dota_pt_screen_ours(void) { return 0; }
+void dota_pt_screen_clicks(int32_t on) { (void)on; }
 #endif

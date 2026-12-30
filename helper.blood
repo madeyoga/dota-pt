@@ -2,82 +2,151 @@
 /// picked, and the panels that stand in for the overlays while the player moves them.
 namespace dota_pt
 
-/// One hero to pick, with the enemies that speak for and against it.
-pub struct Card { name: str, chance: str, best: bool, good: str, bad: str }
+/// One hero to pick, with the enemies and teammates that speak for and against it.
+pub struct Card { name: str, chance: str, best: bool, reasons: Vec<(str, str)> }
 
-pub struct Help { title: str, against: str, cards: Vec<Card> }
+pub struct Help { title: str, picks: str, cards: Vec<Card> }
 
 const CARDS: u64 = 4
-const CARD_WIDTH: f32 = 184.0
 /// The strip keeps its size, so that nothing moves while heroes are picked.
-const HELPER: ui.Size = ui.Size { w: 756.0, h: 104.0 }
+const HELPER: ui.Size = ui.Size { w: 756.0, h: 127.0 }
+const HELPER_PAD: f32 = 10.0
+const CARD_HIGH: f32 = 75.0
+/// The button that opens the grid, in the upper right corner.
+const ADD_WIDE: f32 = 84.0
+const ADD_HIGH: f32 = 26.0
 
 /// What the strip shows, from the comparison on the Heroes page, or only the player's own hero once
 /// it is picked. `.None` without hero results.
 pub fn Desk.help(d: Desk) -> Option<Help> {
     let role = std.text.ascii_lower_str(d.role.label())
-    let cards: Vec<Card> = []
     // Once the player has a hero, only that one matters.
     let mine = d.live.mine
-    let judged = if mine.is_empty() { d.judged.clone() } else { compare([mine.clone()], d.role, d.rank, d.draft, d.data.heroes.heroes, d.data.records) }
+    let judged = if mine.is_empty() { d.judged.clone() } else { compare([mine.clone()], d.role, d.rank, d.draft, d.data.heroes, d.data.records) }
+    judged.retain { j => !j.taken }
+    judged.truncate(CARDS)
+    if judged.is_empty() { return .None }
+    let room = card_width(judged.len()) - 80.0
+    let cards: Vec<Card> = []
     for j in judged {
-        if j.taken || cards.len() == CARDS { break }
-        cards.push(Card {
-            name: j.label.clone(), chance: percent(j.chance), best: judged[0].chance - j.chance < EVEN
-            good: first_ones(std.text.join(j.beats, ", "), CARD_WIDTH - 66.0), bad: first_ones(std.text.join(j.loses_to, ", "), CARD_WIDTH - 66.0)
-        })
+        let reasons: Vec<(str, str)> = []
+        for (label, names) in [("Good vs", j.beats.clone()), ("Weak vs", j.loses_to.clone()), ("Good with", j.suits.clone()), ("Weak with", j.clashes.clone())] {
+            if !names.is_empty() && reasons.len() < 3 { reasons.push((label.clone(), short_list(names, room))) }
+        }
+        cards.push(Card { name: j.label.clone(), chance: percent(j.chance), best: judged[0].chance - j.chance < EVEN, reasons })
     }
-    if cards.is_empty() { return .None }
-    let (lane, others): (Vec<str>, Vec<str>) = ([], [])
+    let (lane, others, friends): (Vec<str>, Vec<str>, Vec<str>) = ([], [], [])
     for p in d.draft {
+        if p.side == .Teammate { friends.push(d.name(p.name)) }
         if p.side != .Enemy { continue }
         if shares_lane(d.role, p.role) { lane.push("${d.name(p.name)} (${std.text.ascii_lower_str(p.role.label())})") } else { others.push(d.name(p.name)) }
     }
     for o in others { lane.push(o.clone()) }
     let whose = d.all_heroes || d.pool().is_empty()
+    // The room between the title and the button.
+    let space: f32 = 480.0
+    let with = if friends.is_empty() { "" } else { "With ${short_list(friends, if lane.is_empty() { space } else { space * 0.35 })}" }
+    let against = if lane.is_empty() { "" } else { "Against ${short_list(lane, if friends.is_empty() { space - 50.0 } else { space * 0.48 })}" }
     .Some(Help {
         title: if !mine.is_empty() { "Your hero" } else if whose { "Heroes for $role" } else { "Your $role heroes" }, cards
-        against: if lane.is_empty() { "No enemy picks yet" } else { first_ones("Against ${std.text.join(lane, ", ")}", HELPER.w - 180.0) }
+        picks: if d.data.heroes.pairs.matches == 0 { "To compare matchups, download the hero results in Settings" } else if lane.is_empty() && friends.is_empty() { "No other picks yet" } else if lane.is_empty() || friends.is_empty() { "$against$with" } else { "$against. $with" }
     })
 }
 
-fn draw_help(h: Hud, mut v: ui.View<Msg>) {
-    let .Some(help) = h.help else { return }
-    let panel = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x0b0f14, 0.86)), radius: 8.0 })
+/// As many names as fit, at least one, and how many are left out, such as `Axe, Io +2`.
+pub fn short_list(names: [str], width: f32) -> str {
+    // At 13 pt a letter takes about this much.
+    let most = (width / 6.4).to_u64()
+    let (out, all) = ("", "")
+    for i in 0..names.len() {
+        all = if i == 0 { names[0].clone() } else { "$all, ${names[i]}" }
+        let left = names.len() - i - 1
+        let line = if left == 0 { all.clone() } else { "$all +$left" }
+        if i > 0 && line.len() > most { break }
+        out = move line
+    }
+    out
+}
+
+priv fn card_width(cards: u64) -> f32 { (HELPER.w - HELPER_PAD * 2.0) / cards.to_f32() }
+
+fn draw_help(a: App, mut v: ui.View<Msg>) {
+    let .Some(help) = a.hud.help else { return }
+    let panel = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x0b0f14, 0.88)), radius: 8.0 })
     let hair = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xffffff, 0.14)) })
-    v.col("window", ui.Box { h: .Fill, align: .Center }) { mut v =>
-        v.col("panel", ui.Box { w: .Hug, style: panel, pad: ui.Insets.xy(10.0, 8.0), gap: 6.0 }) { mut v =>
-            v.row("top", ui.Box { h: .Fixed(18.0), gap: 24.0, align: .Center, justify: .SpaceBetween }) { mut v =>
-                say_line(mut v, "title", help.title, 13.0, ui.FACE_MEDIUM, soft())
-                say_line(mut v, "against", help.against, 13.0, ui.FACE_REGULAR, soft())
-            }
-            v.row("cards", ui.Box { w: .Hug }) { mut v =>
-                for i in 0..help.cards.len() {
-                    let c = help.cards[i].clone()
-                    v.row_ix(i, ui.Box { w: .Fixed(CARD_WIDTH), h: .Fixed(62.0) }) { mut v =>
-                        if i > 0 { v.rect("split", ui.Box { w: .Fixed(1.0), h: .Fixed(62.0), style: hair }) }
-                        v.col("card", ui.Box { pad: ui.Insets { left: if i > 0 { 10.0 } else { 0.0 }, top: 0.0, right: 10.0, bottom: 0.0 }, gap: 2.0 }) { mut v =>
-                            v.row("hero", ui.Box { h: .Fixed(24.0), align: .Center, justify: .SpaceBetween }) { mut v =>
-                                say_line(mut v, "name", c.name, 15.0, ui.FACE_MEDIUM, if c.best { white() } else { soft() })
-                                say_line(mut v, "chance", c.chance, 15.0, ui.FACE_MEDIUM, if c.best { white() } else { soft() })
-                            }
-                            because(mut v, "good", "Good vs", c.good)
-                            because(mut v, "bad", "Weak vs", c.bad)
-                        }
+    let (at, _size) = a.helper_box()
+    v.col("window", ui.Box { h: .Fill, gap: STRIP_GAP }) { mut v =>
+        v.col("strip", ui.Box { h: .Fixed(HELPER.h), pad: ui.Insets { left: std.num.max(a.hud.help_x - at.x, 0.0), top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            v.col("panel", ui.Box { w: .Fixed(HELPER.w), h: .Fixed(HELPER.h), style: panel, pad: ui.Insets.all(HELPER_PAD), gap: 6.0 }) { mut v =>
+                v.row("top", ui.Box { h: .Fixed(ADD_HIGH), gap: 16.0, align: .Center }) { mut v =>
+                    say_line(mut v, "title", help.title, 13.0, ui.FACE_MEDIUM, white())
+                    v.row("picks", ui.Box { w: .Fill }) { mut v => say_line(mut v, "t", help.picks, 13.0, ui.FACE_REGULAR, soft()) }
+                    add_button(a.desk.grid, mut v)
+                }
+                v.row("cards", ui.Box {}) { mut v =>
+                    for i in 0..help.cards.len() {
+                        if i > 0 { v.rect("split$i", ui.Box { w: .Fixed(1.0), h: .Fixed(CARD_HIGH), style: hair }) }
+                        draw_card(help.cards[i], i, help.cards.len(), mut v)
                     }
                 }
             }
         }
+        if a.desk.grid { draw_grid(a.desk, a.art, mut v) }
     }
 }
 
-priv fn because(mut v: ui.View<Msg>, key: str, label: str, names: str) {
-    if names.is_empty() { return }
-    v.row(key, ui.Box { h: .Fixed(17.0), gap: 5.0, align: .Center }) { mut v =>
+priv fn draw_card(c: Card, at: u64, cards: u64, mut v: ui.View<Msg>) {
+    let pad = ui.Insets { left: if at > 0 { 10.0 } else { 0.0 }, top: 0.0, right: if at + 1 < cards { 10.0 } else { 0.0 }, bottom: 0.0 }
+    v.col_ix(at, ui.Box { w: .Fixed(card_width(cards) - (if at > 0 { 1.0 } else { 0.0 })), h: .Fixed(CARD_HIGH), pad }) { mut v =>
+        v.row("hero", ui.Box { h: .Fixed(23.0), align: .Center, justify: .SpaceBetween }) { mut v =>
+            say_line(mut v, "name", c.name, 15.0, ui.FACE_MEDIUM, if c.best { white() } else { soft() })
+            say_line(mut v, "chance", c.chance, 15.0, ui.FACE_MEDIUM, if c.best { white() } else { soft() })
+        }
+        for n in 0..c.reasons.len() { because(mut v, n, c.reasons[n].0, c.reasons[n].1) }
+    }
+}
+
+/// Opens the grid and closes it again.
+priv fn add_button(open: bool, mut v: ui.View<Msg>) {
+    let style = v.style(ui.Style {
+        font: ui.Font.aligned(13.0, ui.FACE_MEDIUM, .Center), pad: ui.Insets.xy(8.0, 4.0), radius: 5.0, color: .Some(white())
+        bg: .Some(ui.Color.from_rgb(0xffffff, 0.16)), hover_bg: .Some(ui.Color.from_rgb(0xffffff, 0.28)), pressed_bg: .Some(ui.Color.from_rgb(0xffffff, 0.38))
+    })
+    v.button_box("add", if open { "Done" } else { "Add picks" }, .Fixed(ADD_WIDE), .Fixed(ADD_HIGH), style, .Do(.Grid(!open)))
+}
+
+priv fn because(mut v: ui.View<Msg>, at: u64, label: str, names: str) {
+    v.row_ix(at, ui.Box { h: .Fixed(17.0), gap: 5.0, align: .Center }) { mut v =>
         say_line(mut v, "label", label, 12.0, ui.FACE_REGULAR, gray())
         say_line(mut v, "names", names, 13.0, ui.FACE_REGULAR, white())
     }
 }
+
+/// Where the draft helper is and how large, with the grid when it is open. The strip stays where it
+/// was, and the grid moves aside at the edge of Dota's window.
+fn App.helper_box(a: App) -> (ui.app.Point, ui.Size) {
+    let (x, y) = (a.hud.help_x, a.hud.help_y)
+    if !a.desk.grid { return (ui.app.Point.new(x, y), HELPER) }
+    let size = grid_size(a.desk.groups())
+    (ui.app.Point.new(grid_left(x, size.w, a.room), y), size)
+}
+
+/// Where a grid of this width starts, for a strip that starts at `x`.
+fn grid_left(x: f32, wide: f32, room: Option<ui.Rect>) -> f32 {
+    let left = x - (wide - HELPER.w) / 2.0
+    if room is .Some(r) { left = std.num.max(std.num.min(left, r.x + r.w - wide), r.x) }
+    // The strip has to stay inside.
+    std.num.min(std.num.max(left, x + HELPER.w - wide), x)
+}
+
+/// Whether the mouse is at the button of the strip. It gets there before the next look, so a bit
+/// around it counts too.
+fn App.at_button(a: App, x: f32, y: f32) -> bool {
+    let (right, top) = (a.hud.help_x + HELPER.w - HELPER_PAD, a.hud.help_y + HELPER_PAD)
+    x > right - ADD_WIDE - BUTTON_ROOM && x < right + BUTTON_ROOM && y > top - BUTTON_ROOM && y < top + ADD_HIGH + BUTTON_ROOM
+}
+
+const BUTTON_ROOM: f32 = 24.0
 
 /// Stands in for an overlay while the player moves it. It is as large as the overlay can get.
 fn draw_mover(id: Win, title: str, mut v: ui.View<Msg>) {

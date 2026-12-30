@@ -631,8 +631,15 @@ fn field_id(side: Side) -> ui.Id { ui.key("window").child("Heroes").child("page"
 fn heroes_page(d: Desk, width: f32, mut v: ui.View<Msg>) {
     let heroes = d.data.heroes.heroes.view_of()
     if heroes.is_empty() {
-        section(mut v, "empty", "No hero results yet", "The comparison needs hero win rates and matchups from OpenDota. The download takes about 4 minutes and runs in the background.") { mut v => job_row(mut v, d, "Download hero results", .Heroes) }
+        section(mut v, "empty", "No hero results yet", "The comparison needs hero win rates, matchups and teammates from OpenDota. $DOWNLOAD_TAKES") { mut v => job_row(mut v, d, "Download hero results", .Heroes) }
         return
+    }
+    let pairs = d.data.heroes.pairs.clone()
+    if pairs.matches == 0 {
+        v.col("due", ui.Box { gap: 8.0 }) { mut v =>
+            words(mut v, "why", "Matchups and teammates at your rank are not here yet, so only win rates count.", 14.0, amber())
+            job_row(mut v, d, "Download hero results", .Heroes)
+        }
     }
     let pool = d.pool()
     let all = d.all_heroes || pool.is_empty()
@@ -647,11 +654,23 @@ fn heroes_page(d: Desk, width: f32, mut v: ui.View<Msg>) {
         v.col("picks", ui.Box { w: .Fixed(left), gap: 16.0 }) { mut v => picks_part(d, narrow, mut v) }
         v.col("answer", ui.Box {}) { mut v => compare_part(d, all, pool, width - left - BOARD_GAP, mut v) }
     }
-    section(mut v, "matchups", "Matchups", "Win rate and games against each hero in professional matches of the last year, best and worst first after allowing for small numbers.") { mut v =>
+    if pairs.matches == 0 { return }
+    let days = "${day_text(pairs.from, 0)} to ${day_text(pairs.until, 0)}"
+    section(mut v, "matchups", "Matchups and teammates", "") { mut v =>
+        let small = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(dim()) })
+        v.text_box("how", "The effect is how much more or less often the hero wins than its strength and the other hero's suggest. With few games it is moved toward zero. From ${grouped(pairs.matches)} ranked matches at ${pairs.rank_text()}, $days.", .Fill, .Hug, small)
         choice(mut v, d, "hero", "Hero", .Versus, 220.0)
-        table(mut v, "table", d.rev, [label("Good against", 170.0), figure("Win rate", 60.0), figure("Games", 50.0), label("", 24.0), label("Bad against", 170.0), figure("Win rate", 60.0), figure("Games", 50.0)], d.matchups)
+        table(mut v, "against", d.rev, pair_columns("Good against", "Bad against"), d.matchups)
+        table(mut v, "with", d.rev, pair_columns("Good with", "Bad with"), d.partners)
     }
 }
+
+priv fn pair_columns(good: str, bad: str) -> [Column; 7] {
+    [label(good, 170.0), figure("Effect", 60.0), figure("Games", 50.0), label("", 24.0), label(bad, 170.0), figure("Effect", 60.0), figure("Games", 50.0)]
+}
+
+/// How long the hero results take.
+const DOWNLOAD_TAKES: str = "The download takes about a minute and runs in the background."
 
 /// The heroes the player picks from, by role.
 fn pool_part(d: Desk, mut v: ui.View<Msg>) {
@@ -767,7 +786,7 @@ fn compare_part(d: Desk, all: bool, pool: [str], width: f32, mut v: ui.View<Msg>
                 heading(mut v, "title", if all { "All heroes for $role" } else { "Your $role heroes" })
                 small_button(mut v, "pool", if pool.is_empty() { "Choose your heroes" } else { "Change your heroes" }, .Show(.Settings))
             }
-            v.text_box("note", "Compares these heroes with each other; it does not predict the match. From win rates, professional matchups and, after $ENOUGH_GAMES games on a hero, your own results.", .Fill, .Hug, small)
+            v.text_box("note", "Compares these heroes with each other; it does not predict the match. From win rates, the effect of each enemy and teammate and, after $ENOUGH_GAMES games on a hero, your own results.", .Fill, .Hug, small)
         }
         let (weak, best): (bool, Option<u64>) = (!all && d.draft.find_index({ p => p.side == .Enemy }) is .Some(_), .None)
         // Columns without anything in them would only push the rest apart.
@@ -817,11 +836,11 @@ fn compare_part(d: Desk, all: bool, pool: [str], width: f32, mut v: ui.View<Msg>
     }
 }
 
-/// The two that weigh most, so that the table can be read while picking.
+/// The three that weigh most, so that the table can be read while picking.
 fn reasons(mut v: ui.View<Msg>, key: str, texts: [str]) {
     let style = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(ink()) })
     v.col(key, ui.Box { gap: 3.0 }) { mut v =>
-        for i in 0..std.num.min(texts.len(), 2) { v.col_ix(i, ui.Box {}) { mut v => v.text_box("t", texts[i], .Fill, .Hug, style) } }
+        for i in 0..std.num.min(texts.len(), 3) { v.col_ix(i, ui.Box {}) { mut v => v.text_box("t", texts[i], .Fill, .Hug, style) } }
     }
 }
 
@@ -915,7 +934,7 @@ fn settings_page(d: Desk, mut v: ui.View<Msg>) {
             one_of(mut v, "roles", roles)
         }
         setting(mut v, "pool", false, "Your heroes", "The heroes you pick from in each role. The comparison and the draft helper rate these.") { mut v => pool_part(d, mut v) }
-        setting(mut v, "overlay", false, "Overlays", "The match overlay has the clock, timers and goals. The draft helper shows the best of your heroes while heroes are picked.") { mut v =>
+        setting(mut v, "overlay", false, "Overlays", "The match overlay has the clock, timers and goals. The draft helper shows the best of your heroes while heroes are picked, and its Add picks button opens all heroes to click.") { mut v =>
             toggle(mut v, "match", "Match overlay", d.overlay, .ToggleOverlay, .ToggleOverlay)
             toggle(mut v, "draft", "Draft helper", d.helper, .ShowHelper(true), .ShowHelper(false))
             if d.moving {
@@ -923,7 +942,7 @@ fn settings_page(d: Desk, mut v: ui.View<Msg>) {
                 button(mut v, "done", "Done", true, .Move(false))
             } else { button(mut v, "move", "Move them", false, .Move(true)) }
         }
-        setting(mut v, "screen", false, "Read the picks from the screen", "Dota does not seem to send the other players' picks. When this is on, dota-pt looks at the portraits at the top of Dota's window while heroes are picked. The picture stays on this computer. It is not known whether Valve allows this.") { mut v => screen_part(d, mut v) }
+        setting(mut v, "screen", false, "Read the picks from the screen", "When this is on, dota-pt takes pictures of the top of Dota's window while heroes are picked, and recognizes the portraits. They stay on this computer. Valve bans for programs that read data from the Dota client, and has not said whether pictures of the screen count. Adding the picks yourself reads nothing.") { mut v => screen_part(d, mut v) }
         setting(mut v, "import", false, "Past matches", "Reads your public matches from opendota.com, using your Dota friend ID. The ID is on your Dota profile.") { mut v =>
             v.row("id", ui.Box { gap: 8.0, align: .Center }) { mut v =>
                 entry(mut v, "friend", "Friend ID", d.friend_typed, .Fixed(160.0)) { move text => .Do(.TypeFriend(move text)) }
@@ -934,9 +953,10 @@ fn settings_page(d: Desk, mut v: ui.View<Msg>) {
         }
         let fetched = d.data.heroes.fetched
         let since = if fetched == 0 { "" } else { " Last downloaded on ${day_text(fetched, 0)}." }
-        setting(mut v, "results", false, "Hero results", "Win rates and matchups for the comparison.$since") { mut v =>
-            if d.heroes_due || d.busy { job_row(mut v, d, "Download hero results", .Heroes) }
-            words(mut v, "when", if d.heroes_due { "The download takes about 4 minutes and runs in the background." } else { "They can be downloaded again after two weeks." }, 13.0, dim())
+        setting(mut v, "results", false, "Hero results", "Win rates, matchups and teammates for the comparison, and the portraits for the draft helper.$since") { mut v =>
+            let due = d.heroes_due || d.portraits_due
+            if due || d.busy { job_row(mut v, d, "Download hero results", .Heroes) }
+            words(mut v, "when", if due { DOWNLOAD_TAKES } else { "They can be downloaded again after two weeks." }, 13.0, dim())
         }
         setting(mut v, "files", false, "Your files", "Settings, timers.toml, plan.toml and saved matches. Changes to a file need a restart of dota-pt.") { mut v =>
             button(mut v, "open", "Open folder", false, .OpenFolder)

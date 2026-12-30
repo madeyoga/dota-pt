@@ -130,9 +130,10 @@ pub fn Draft.side_of(d: Draft, s: Spotted) -> Option<Side> {
 const PLACES: [u64; 5] = [1, 5, 25, 125, 625]
 
 /// Guesses the roles of one side together, since each is taken once: two offlaners in a row mean
-/// that one of them plays something else. Roles the player chose stay.
-pub fn guess_roles(mut draft: Vec<Pick>, side: Side, heroes: [Hero]) {
-    let (free, taken): (Vec<u64>, Vec<Role>) = ([], [])
+/// that one of them plays something else. Roles the player chose stay, and no teammate gets the
+/// player's own, `mine`.
+pub fn guess_roles(mut draft: Vec<Pick>, side: Side, mine: Role, heroes: [Hero]) {
+    let (free, taken): (Vec<u64>, Vec<Role>) = ([], if side == .Teammate { [mine] } else { [] })
     for i in 0..draft.len() {
         if draft[i].side != side { continue }
         if draft[i].fixed { taken.push(draft[i].role) } else { free.push(i) }

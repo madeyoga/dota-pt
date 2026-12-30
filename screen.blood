@@ -14,6 +14,8 @@ pub shareable extern service ScreenSys {
     fn mouse(mut into: [i32]) -> i32 = "dota_pt_screen_mouse"
     /// Whether the player is in one of this app's own windows.
     fn ours() -> i32 = "dota_pt_screen_ours"
+    /// Makes the overlay take clicks, or with 0 lets them through to the game again.
+    fn clicks(on: i32) = "dota_pt_screen_clicks"
 }
 
 /// Room for the widest strip: three displays next to each other.
@@ -97,8 +99,8 @@ pub fn load_portraits(path: str) -> Vec<Portrait> needs { std.sys.Fs } {
 /// How many portraits to ask for in one go.
 const BATCH: u64 = 32
 
-/// Downloads the portrait of every hero and keeps only its cells. A portrait that cannot be read
-/// leaves the one from before in place.
+/// Downloads the portrait of every hero and keeps its cells and a small copy. A portrait that
+/// cannot be read leaves the one from before in place.
 pub fn update_portraits(dir: str) needs { std.sys.Fs, std.sys.Stdio, Web } fails { ImportFailed, std.sys.IoError } {
     let names: Vec<str> = []
     // The names become part of a web address and of a file name.
@@ -106,6 +108,7 @@ pub fn update_portraits(dir: str) needs { std.sys.Fs, std.sys.Stdio, Web } fails
     if names.is_empty() { fail ImportFailed { why: "the hero results have to be downloaded first" } }
     let path = std.path.join(dir, "portraits.json")
     let all = load_portraits(path)
+    let faces = load_faces(dir)
     let folder = std.path.join(dir, "portraits")
     std.sys.Fs.make_dir_all(folder)?
     let (from, got) = (0u64, 0u64)
@@ -118,14 +121,17 @@ pub fn update_portraits(dir: str) needs { std.sys.Fs, std.sys.Stdio, Web } fails
             let data: Option<Vec<u8>> = try std.sys.Fs.read(file)
             let .Some(png) = data else { continue }
             let _gone: Option<()> = try std.sys.Fs.remove(file)
-            let .Some(art) = read_portrait(png) else { continue }
+            let .Some((art, face)) = read_portrait(png) else { continue }
             got = got + 1
-            if all.find_index({ p => p.name == name }) is .Some(i) { all[i].art = art.clone() } else { all.push(Portrait { name: name.clone(), art: art.clone() }) }
+            let at = all.find_index { p => p.name == name } ?? all.len()
+            if at < all.len() { all[at].art = art.clone() } else { all.push(Portrait { name: name.clone(), art: art.clone() }) }
+            put_face(mut faces, at, face)
         }
         from = from + BATCH
     }
     let _gone: Option<()> = try std.sys.Fs.remove_tree(folder)
     write_whole(path, std.json.encode(all))?
+    save_faces(dir, faces)?
     say(if got == names.len() { "All $got portraits are here." } else { "$got of ${names.len()} portraits are here. The other heroes are not recognized yet." })
 }
 
@@ -137,8 +143,8 @@ priv fn is_plain(name: str) -> bool {
     !name.is_empty()
 }
 
-/// The cells of a portrait in a PNG file, as in `Portrait.art`.
-pub fn read_portrait(png: [u8]) -> Option<str> {
+/// The cells of a portrait in a PNG file, as in `Portrait.art`, and its small copy.
+pub fn read_portrait(png: [u8]) -> Option<(str, Vec<u8>)> {
     let read: Option<image.Image> = try image.decode(png, image.Caps.default())
     let .Some(img) = read else { return .None }
     if img.w < 32 || img.h < 20 { return .None }
@@ -149,5 +155,5 @@ pub fn read_portrait(png: [u8]) -> Option<str> {
         for c in [2u64, 1, 0] { bytes.push((img.pixels[i * 4 + c].to_u32() * seen / 255).to_u8()) }
         bytes.push(0)
     }
-    .Some(std.enc.hex_str(shrink(Picture { w: img.w.to_u64(), h: img.h.to_u64(), bytes })))
+    .Some((std.enc.hex_str(shrink(Picture { w: img.w.to_u64(), h: img.h.to_u64(), bytes })), small_face(img)))
 }

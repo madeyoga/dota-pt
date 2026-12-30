@@ -1,0 +1,187 @@
+/// How heroes do against and with each other, counted over recent ranked matches at the player's
+/// own rank. OpenDota lets anyone ask its list of public matches such questions.
+namespace dota_pt
+
+/// Games and wins of every two heroes. A list holds one number for each pair, in the order of
+/// `pair_at`.
+@derive(std.Json)
+pub struct Pairs {
+    /// The time the matches were played in, in seconds since 1970.
+    from: i64 = 0
+    until: i64 = 0
+    /// The rank asked for, 0 for all.
+    rank: i64 = 0
+    matches: i64 = 0
+    /// OpenDota's numbers for the heroes, the lowest first.
+    ids: Vec<i64> = []
+    /// Games on opposite sides, and how many of them the hero that comes first won.
+    against_games: Vec<i64> = []
+    against_wins: Vec<i64> = []
+    /// Games on the same side, and how many of them they won.
+    with_games: Vec<i64> = []
+    with_wins: Vec<i64> = []
+}
+
+/// OpenDota's answer: for each side (`k` is 0 for opponents and 1 for teammates) and hero `a`, the
+/// other hero, the games and the wins of each pair, as in `2 949 430,3 185 97`.
+@derive(std.Json)
+pub struct PairRow { k: i64, a: i64, s: str }
+
+@derive(std.Json)
+pub struct PairAnswer { rows: Vec<PairRow> = [] }
+
+/// How two heroes did together or against each other: the games, and how much better than their
+/// other results suggest, in log odds.
+@derive(Copy)
+pub struct Edge { games: i64 = 0, shift: f64 = 0.0 }
+
+/// Results move toward "no effect" as if this many games without one were added. Teammates change
+/// the result less than opponents do, so they need more games. Both numbers fit the spread between
+/// pairs in 300,000 matches, and were checked on 47,000 others.
+const AGAINST_CAUTION: f64 = 1000.0
+const WITH_CAUTION: f64 = 3500.0
+
+/// How many matches are enough. The rarest pairs then still have about 300 games.
+const ENOUGH_MATCHES: i64 = 400_000
+/// Older matches than this say too little about the current patch.
+const OLDEST: i64 = 14 * 86400
+/// OpenDota answers within its time limit for about this many matches at once.
+const AT_ONCE: i64 = 110_000
+const MOST_QUESTIONS: u64 = 8
+
+/// The average ranks in OpenDota's list that belong to a rank: 10 to 19 is Herald and 80 Immortal.
+/// Herald has too few matches of its own.
+priv fn band(rank: i64) -> (i64, i64) {
+    match rank { 1 | 2 => (10, 30), 3 | 4 | 5 | 6 => (rank * 10, rank * 10 + 10), 7 | 8 => (70, 90), _ => (10, 90) }
+}
+
+/// The name of the rank the pairs are from.
+pub fn Pairs.rank_text(p: Pairs) -> str {
+    match p.rank { 1 | 2 => "Herald and Guardian", 3 | 4 | 5 | 6 => RANK_NAMES[p.rank.to_u64()].clone(), 7 | 8 => "Divine and Immortal", _ => "all ranks" }
+}
+
+fn new_pairs(rank: i64, heroes: [Hero], now: i64) -> Pairs {
+    let ids: Vec<i64> = [h.id for h in heroes]
+    ids.sort()
+    let count = ids.len() * (ids.len() - std.num.min(ids.len(), 1)) / 2
+    let none: Vec<i64> = [0i64 for _i in 0..count]
+    Pairs { from: now, until: now, rank, ids, against_games: none.clone(), against_wins: none.clone(), with_games: none.clone(), with_wins: none }
+}
+
+/// Where the numbers of the heroes at `i` and `j` are, with `i` before `j`.
+priv fn pair_at(i: u64, j: u64, heroes: u64) -> u64 { i * (2 * heroes - i - 1) / 2 + (j - i - 1) }
+
+/// Whether there are results for the rank from the last `REFRESH_AFTER` seconds.
+pub fn Pairs.is_fresh(p: Pairs, now: i64) -> bool { p.matches > 0 && now - p.until < REFRESH_AFTER }
+
+/// Asks for every pair in the ranked All Pick matches between two times.
+fn pairs_question(rank: i64, from: i64, until: i64) -> str {
+    let (low, high) = band(rank)
+    let which = "start_time >= $from and start_time < $until and lobby_type = 7 and game_mode = 22 and avg_rank_tier >= $low and avg_rank_tier < $high"
+    let against = "select 0 k, least(a, b) a, greatest(a, b) b, (a < b) = w won from m, unnest(r) a, unnest(d) b"
+    let radiant = "select 1, a, b, w from m, unnest(r) a, unnest(r) b where a < b"
+    let dire = "select 1, a, b, not w from m, unnest(d) a, unnest(d) b where a < b"
+    let list = "with m as (select radiant_win w, radiant_team r, dire_team d from public_matches where $which), p as ($against union all $radiant union all $dire)"
+    "$list select k, a, string_agg(b || ' ' || g || ' ' || x, ',') s from (select k, a, b, count(*) g, sum(won::int) x from p group by 1, 2, 3) q group by 1, 2"
+}
+
+/// Adds an answer. Returns how many matches it was made from.
+fn Pairs.add(mut p: Pairs, answer: PairAnswer) -> i64 fails { std.Malformed, std.Overflow } {
+    let heroes = p.ids.len()
+    let places: Vec<Option<u64>> = [Option<u64>.None for _i in 0..(if heroes == 0 { 0 } else { p.ids[heroes - 1] + 1 }).to_u64()]
+    for i in 0..heroes { places[p.ids[i].to_u64()] = .Some(i) }
+    let met: i64 = 0
+    for row in answer.rows {
+        let .Some(i) = place_in(places, row.a) else { continue }
+        for part in row.s.split(",") {
+            let numbers: Vec<i64> = []
+            for n in part.split(" ") { numbers.push(std.num.parse_i64(n)?) }
+            if numbers.len() != 3 { continue }
+            let .Some(j) = place_in(places, numbers[0]) else { continue }
+            if j <= i { continue }
+            let at = pair_at(i, j, heroes)
+            if row.k == 0 {
+                p.against_games[at] = p.against_games[at] + numbers[1]
+                p.against_wins[at] = p.against_wins[at] + numbers[2]
+                met = met + numbers[1]
+            } else {
+                p.with_games[at] = p.with_games[at] + numbers[1]
+                p.with_wins[at] = p.with_wins[at] + numbers[2]
+            }
+        }
+    }
+    // Every match has 25 pairs of opponents.
+    p.matches = p.matches + met / 25
+    met / 25
+}
+
+priv fn place_in(places: [Option<u64>], id: i64) -> Option<u64> { if id >= 0 && id.to_u64() < places.len() { places[id.to_u64()] } else { .None } }
+
+/// Counts the pairs from now backward, until there are enough matches or they get too old.
+pub fn fetch_pairs(rank: i64, heroes: [Hero], now: i64) -> Pairs needs { std.sys.Clock, std.sys.Stdio, Web } fails { ImportFailed } {
+    let p = new_pairs(rank, heroes, now)
+    // A day at one rank has 20,000 to 90,000 matches.
+    let step: i64 = if band(rank) == (10, 90) { 21600 } else { 86400 }
+    let (asked, failed) = (0u64, 0u64)
+    while p.matches < ENOUGH_MATCHES && now - p.from < OLDEST && asked < MOST_QUESTIONS {
+        say("  ${grouped(p.matches)} of ${grouped(ENOUGH_MATCHES)} matches at ${p.rank_text()}")
+        pace()
+        asked = asked + 1
+        let from = p.from - step
+        let query = ""
+        std.url.encode_component(mut query, pairs_question(rank, from, p.from))
+        let text = fetch("explorer?sql=$query") catch {
+            // It gives up on a question that takes too long, so ask for less.
+            ImportFailed { why } => {
+                failed = failed + 1
+                if failed > 2 || why == LIMIT_REACHED { fail ImportFailed { why } }
+                step = step / 2
+                continue
+            }
+        }
+        let answer = std.json.decode<PairAnswer>(text) catch { std.json.Bad { .. } => fail unreadable("matchups") }
+        let met = p.add(answer) catch { _ => fail unreadable("matchups") }
+        p.from = from
+        step = std.num.min(std.num.max(step * AT_ONCE / std.num.max(met, 1), 3600), 4 * 86400)
+    }
+    if p.matches == 0 { fail ImportFailed { why: "OpenDota has no recent ranked matches at ${p.rank_text()}" } }
+    p
+}
+
+/// The games of a hero and how many it won, both five times over, since it meets five opponents.
+priv fn Pairs.totals(p: Pairs, i: u64) -> (i64, i64) {
+    let (games, wins, heroes) = (0i64, 0i64, p.ids.len())
+    for j in 0..heroes {
+        if i == j { continue }
+        let at = if i < j { pair_at(i, j, heroes) } else { pair_at(j, i, heroes) }
+        games = games + p.against_games[at]
+        wins = wins + (if i < j { p.against_wins[at] } else { p.against_games[at] - p.against_wins[at] })
+    }
+    (games, wins)
+}
+
+/// How often a hero wins in these matches, in log odds.
+priv fn Pairs.strength(p: Pairs, i: u64) -> f64 {
+    let (games, wins) = p.totals(i)
+    logit((wins.to_f64() + 50.0) / (games.to_f64() + 100.0))
+}
+
+/// How the hero `h` does against `other`, or with it when `friends`.
+pub fn Pairs.edge(p: Pairs, h: i64, other: i64, friends: bool) -> Edge {
+    let .Some(i) = p.ids.find_index { x => x == h } else { return Edge {} }
+    let .Some(j) = p.ids.find_index { x => x == other } else { return Edge {} }
+    if i == j || p.against_games.len() != pair_at(p.ids.len() - 1, p.ids.len(), p.ids.len()) || p.with_games.len() != p.against_games.len() { return Edge {} }
+    let at = if i < j { pair_at(i, j, p.ids.len()) } else { pair_at(j, i, p.ids.len()) }
+    let (games, wins) = if friends { (p.with_games[at], p.with_wins[at]) } else if i < j { (p.against_games[at], p.against_wins[at]) } else { (p.against_games[at], p.against_games[at] - p.against_wins[at]) }
+    if games == 0 { return Edge {} }
+    let theirs = p.strength(j)
+    let expected = chance_of(p.strength(i) + (if friends { theirs } else { -theirs }))
+    let caution = if friends { WITH_CAUTION } else { AGAINST_CAUTION }
+    Edge { games, shift: logit((wins.to_f64() + caution * expected) / (games.to_f64() + caution)) - logit(expected) }
+}
+
+/// An effect as the points it adds to a chance of 50%, such as `+2.1%`.
+pub fn effect_text(shift: f64) -> str {
+    let points = (chance_of(shift) - 0.5) * 100.0
+    "${if points < 0.0 { "−" } else { "+" }}${std.text.fmt_f64_fixed(std.f64.abs(points), 1)}%"
+}

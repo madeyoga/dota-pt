@@ -31,6 +31,10 @@ pub enum Act {
     /// Goes to the field of the next side.
     NextSide
     DropPick(str)
+    /// Opens or closes the heroes under the draft helper.
+    Grid(bool)
+    /// A click on a hero there: puts it on this side, or takes it out when it is there already.
+    Click(str, Side)
     ClearPicks
     AllHeroes(bool)
     TypePool(str)
@@ -130,13 +134,16 @@ pub struct Desk {
     judged: Vec<Judged> = []
     versus: str = ""
     matchups: Vec<Vec<str>> = []
+    partners: Vec<Vec<str>> = []
+    /// All heroes are open under the draft helper, to click the picks.
+    grid: bool = false
 
     friend_typed: str = ""
     accounts: Vec<i64> = []
     overlay: bool = true
     helper: bool = true
     read_screen: bool = false
-    /// Whether there are heroes without a portrait to compare with.
+    /// Whether there are heroes without a portrait, for the screen or for the grid.
     portraits_due: bool = false
     /// The overlays can be dragged.
     moving: bool = false
@@ -263,8 +270,10 @@ pub fn Desk.load(mut d: Desk) needs { std.sys.Clock, std.sys.Fs } {
     }
     d.data.heroes.heroes.sort_by { a, b => a.label.cmp(b.label) }
     d.heroes_due = !d.data.heroes.is_fresh(std.sys.Clock.wall().ns / 1_000_000_000)
-    let known: Vec<str> = if d.read_screen { load_portraits(std.path.join(d.dir, "portraits.json")).map { p => p.name.clone() } } else { [] }
-    d.portraits_due = d.read_screen && d.data.heroes.heroes.find_index({ h => !known.contains(h.name) }) is .Some(_)
+    let used = d.read_screen || d.helper
+    let known: Vec<str> = if used { load_portraits(std.path.join(d.dir, "portraits.json")).map { p => p.name.clone() } } else { [] }
+    let faces: Option<bool> = try std.sys.Fs.exists(std.path.join(d.dir, FACES))
+    d.portraits_due = used && (faces != Option<bool>.Some(true) || d.data.heroes.heroes.find_index({ h => !known.contains(h.name) }) is .Some(_))
     let days: Vec<str> = []
     for r in d.data.records {
         let offset: Option<i64> = try std.sys.Clock.zone_offset(std.time.Timestamp { ns: r.start * 1_000_000_000 })
@@ -288,7 +297,7 @@ pub fn Desk.build(mut d: Desk) {
     // The draft helper shows the comparison too, whatever page is open.
     if d.page is .Heroes || d.live.open {
         let pool = if d.all_heroes { Vec.new<str>() } else { d.pool() }
-        d.judged = compare(pool, d.role, d.rank, d.draft, d.data.heroes.heroes, d.data.records)
+        d.judged = compare(pool, d.role, d.rank, d.draft, d.data.heroes, d.data.records)
     }
     match d.page {
         .History => d.build_history()
@@ -298,7 +307,10 @@ pub fn Desk.build(mut d: Desk) {
             d.choices = move rows
             d.enough_choices = enough
         }
-        .Heroes => d.matchups = matchup_rows(d.versus, d.data.heroes.heroes)
+        .Heroes => {
+            d.matchups = matchup_rows(d.versus, d.data.heroes, false)
+            d.partners = matchup_rows(d.versus, d.data.heroes, true)
+        }
         .Settings => {}
     }
 }
@@ -411,6 +423,7 @@ priv fn Desk.choose(mut d: Desk, menu: Menu, at: u64) {
         .Match => d.review = at
         .MyRole => {
             d.role = ROLES[at]
+            d.guess(.Teammate)
             if d.pool().len() > 0 { d.versus = d.pool()[0].clone() }
         }
         .Rank => d.rank = at
@@ -418,13 +431,13 @@ priv fn Desk.choose(mut d: Desk, menu: Menu, at: u64) {
         .PickRole(i) => if i < d.draft.len() {
             d.draft[i].role = ROLES[at]
             d.draft[i].fixed = true
-            guess_roles(mut d.draft, d.draft[i].side, d.data.heroes.heroes)
+            d.guess(d.draft[i].side)
         }
     }
 }
 
-/// Adds a hero to the draft, moving it when it was on another side. Five enemies and four
-/// teammates at most.
+/// Adds a hero to the draft, moving it when it was on another side. After five enemies and four
+/// teammates it changes nothing.
 priv fn Desk.add_pick(mut d: Desk, name: str) {
     d.put(name)
     d.hero_typed = ""
@@ -441,16 +454,33 @@ priv fn Desk.put(mut d: Desk, name: str) {
         rest.push(p.clone())
     }
     let most: u64 = match d.side { .Enemy => 5, .Teammate => 4, .Banned => 20 }
-    if same < most { rest.push(Pick { name: name.clone(), side: d.side, role: d.role }) }
+    if same >= most { return }
+    rest.push(Pick { name: name.clone(), side: d.side, role: d.role })
     d.draft = move rest
-    guess_roles(mut d.draft, d.side, d.data.heroes.heroes)
+    d.guess(.Enemy)
+    d.guess(.Teammate)
 }
+
+priv fn Desk.guess(mut d: Desk, side: Side) { guess_roles(mut d.draft, side, d.role, d.data.heroes.heroes) }
 
 priv fn Desk.drop_pick(mut d: Desk, name: str) {
     let rest: Vec<Pick> = []
     for p in d.draft { if p.name != name { rest.push(p.clone()) } }
     d.draft = move rest
-    guess_roles(mut d.draft, .Enemy, d.data.heroes.heroes)
+    d.guess(.Enemy)
+    d.guess(.Teammate)
+}
+
+/// The side a hero is on in the draft.
+pub fn Desk.side_of(d: Desk, name: str) -> Option<Side> { if d.draft.find_index({ p => p.name == name }) is .Some(i) { .Some(d.draft[i].side) } else { .None } }
+
+priv fn Desk.click(mut d: Desk, name: str, side: Side) {
+    if name == d.live.mine { return }
+    if d.side_of(name) == Option<Side>.Some(side) { d.drop_pick(name); return }
+    let typed_for = d.side
+    d.side = side
+    d.put(name)
+    d.side = typed_for
 }
 
 priv fn Desk.set_pool(mut d: Desk, move heroes: Vec<str>) needs { std.sys.Fs } {
@@ -512,6 +542,8 @@ pub fn Desk.act(mut d: Desk, a: Act, now: u64) -> Wish needs { std.sys.Fs } {
         .TypeHero(side, text) => { d.side = side; d.hero_typed = text.clone(); d.mark = 0; light = true }
         .AddHero(name) => d.add_pick(name)
         .DropPick(name) => d.drop_pick(name)
+        .Grid(open) => { d.grid = open; light = true }
+        .Click(name, side) => d.click(name, side)
         .Mark(at) => { d.mark = at; light = true }
         .NextSide => {
             d.side = match d.side { .Enemy => .Teammate, .Teammate => .Banned, .Banned => .Enemy }
@@ -545,7 +577,7 @@ pub fn Desk.act(mut d: Desk, a: Act, now: u64) -> Wish needs { std.sys.Fs } {
         .OpenFolder => wish = .OpenFolder
         .ShowHelper(on) => { d.helper = on; wish = .ShowHelper(on) }
         .ReadScreen(on) => wish = .ReadScreen(on)
-        .Move(on) => { d.moving = on; wish = .Move(on) }
+        .Move(on) => { d.moving = on; d.grid = false; wish = .Move(on) }
         .Quit => wish = .Quit
     }
     if light { d.rev = d.rev + 1 } else { d.build() }
