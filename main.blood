@@ -2,11 +2,12 @@
 /// the game, lets every click through and never takes focus.
 namespace dota_pt
 
-/// `Do` is something the player did in the window.
-pub enum Msg { Refresh, Do(Act), CloseWindow }
+/// `Do` is something the player did in the window. `Drag` moves an overlay.
+pub enum Msg { Refresh, Do(Act), Drag(Win, ui.DragKind), CloseWindow }
 
+/// The last two stand in for the overlays while the player moves them.
 @derive(Copy, Eq, Show)
-enum Win { Overlay, Desk }
+pub enum Win { Overlay, Desk, MoveOverlay, MoveHelper }
 
 struct App {
     hud: Hud
@@ -19,6 +20,13 @@ struct App {
     shown: u64 = 0
     /// How many background jobs had ended at the last look.
     ended: u64 = 0
+    /// The `desk.rev` that `hud.help` was made from.
+    helped: u64 = 0
+    /// The player is in one of our own windows, which the draft helper would cover.
+    ours: bool = false
+    /// How far the corner of the overlay being moved is from the mouse.
+    grip_x: f32 = 0.0
+    grip_y: f32 = 0.0
     /// The text shown when pointing at the tray icon.
     tip: str = ""
 }
@@ -31,6 +39,10 @@ struct Hud {
     net_worth: Option<i64> = .None
     /// Heroes are being picked.
     picking: bool = false
+    /// The draft helper, and its place.
+    help: Option<Help> = .None
+    help_x: f32 = 0.0
+    help_y: f32 = 0.0
     timers: Timers
     plan: Plan
     usual: Option<Role>
@@ -66,23 +78,31 @@ fn fit(mut h: Hud) {
     h.size = ui.Size.new(wide, TOP + (most + 3).to_f32() * LINE + SPLIT + plan)
 }
 
+/// Whether the draft helper takes the place of the overlay.
+fn App.helping(a: App) -> bool { a.desk.helper && a.hud.picking && a.hud.help is .Some(_) }
+
 fn declare_windows(a: App, mut sh: ui.app.Shell<Win, Msg>) {
     let h = a.hud
-    // The overlay is above every window, so without a match it would only cover ours.
-    if a.desk.overlay && (!a.desk.open || h.status is .Playing(_)) {
-        sh.window_with(.Overlay, "dota-pt overlay", ui.app.WindowSpec {
-            kind: .OverlayHud {
-                size: h.size
-                origin: .Some(ui.app.Point.new(h.x, h.y))
-                ignores_mouse: true
-            }
-        })
+    if a.desk.moving {
+        sh.window_with(.MoveOverlay, "dota-pt move overlay", above(h.size, h.x, h.y, false, true))
+        sh.window_with(.MoveHelper, "dota-pt move draft helper", above(HELPER, h.help_x, h.help_y, false, true))
+    } else if a.helping() {
+        // The same window as the overlay's, because another one takes 25 MB more.
+        sh.window_with(.Overlay, "dota-pt overlay", above(HELPER, h.help_x, h.help_y, true, !a.ours))
+    } else if a.desk.overlay && (!a.desk.open || h.status is .Playing(_)) {
+        // It is above every window, so without a match it would only cover ours.
+        sh.window_with(.Overlay, "dota-pt overlay", above(h.size, h.x, h.y, true, true))
     }
     if a.desk.open {
         sh.window_with(.Desk, "dota-pt", ui.app.WindowSpec { kind: .Standard { initial_size: WINDOW, min: .Some(ui.Size.new(860.0, 480.0)) }, capacity: 2048 })
         sh.on_close(.CloseWindow)
     }
     sh.every("refresh", std.time.millis(100), .Refresh)
+}
+
+/// A window above every other one. Clicks go through it, unless the player is moving it.
+priv fn above(size: ui.Size, x: f32, y: f32, through: bool, visible: bool) -> ui.app.WindowSpec {
+    ui.app.WindowSpec { kind: .OverlayHud { size, origin: .Some(ui.app.Point.new(x, y)), ignores_mouse: through, visible } }
 }
 
 fn white() -> ui.Color { ui.Color.from_rgb(0xffffff, 1.0) }
@@ -182,8 +202,9 @@ const SETTLED: u64 = 3
 
 /// Copies what Dota sent and what the background job says, and does what was chosen in the tray.
 /// Returns whether to quit.
-fn refresh(mut a: App, feed: std.sync.Shared<std.sync.Mutex<Feed>>, jobs: std.sync.Shared<std.sync.Mutex<Jobs>>) -> bool needs { std.sys.Clock, std.sys.Fs, TraySys } {
+fn refresh(mut a: App, feed: std.sync.Shared<std.sync.Mutex<Feed>>, jobs: std.sync.Shared<std.sync.Mutex<Jobs>>) -> bool needs { std.sys.Clock, std.sys.Fs, ScreenSys, TraySys } {
     let now = std.sys.Clock.now()
+    let was_picking = a.hud.picking
     let was = a.hud.status
     a.shown = if a.desk.open { a.shown + 1 } else { 0 }
     let (line, open, draft) = std.sync.Shared.with_mutex(feed, { mut f =>
@@ -218,6 +239,11 @@ fn refresh(mut a: App, feed: std.sync.Shared<std.sync.Mutex<Feed>>, jobs: std.sy
     let tip = match a.hud.status { .NoData => "dota-pt: no data from Dota", .NoMatch => if a.hud.picking { "dota-pt: picking heroes" } else { "dota-pt: connected, no match" }, .Playing(_) => "dota-pt: in a match" }
     if tip != a.tip { TraySys.tip(tip); a.tip = move tip }
     a.desk.tick(now)
+    if a.hud.picking {
+        if !was_picking { place_helper(mut a) }
+        a.ours = ScreenSys.ours() != 0
+        if a.helped != a.desk.rev { a.hud.help = a.desk.help(); a.helped = a.desk.rev }
+    } else if a.hud.help is .Some(_) { a.hud.help = .None; a.helped = 0 }
     if open { show_any(mut a) }
     match tray_choice() {
         .Some(.OpenAny) => show_any(mut a)
@@ -227,6 +253,48 @@ fn refresh(mut a: App, feed: std.sync.Shared<std.sync.Mutex<Feed>>, jobs: std.sy
         .None => {}
     }
     false
+}
+
+/// Puts the draft helper where the player left it, or else in the middle below Dota's pick bar.
+fn place_helper(mut a: App) needs { ScreenSys } {
+    if a.settings.helper_at is .Some(at) { a.hud.help_x = at.0; a.hud.help_y = at.1; return }
+    let place: [i32; 4] = [0, 0, 0, 0]
+    let found = ScreenSys.place(mut place) != 0
+    a.hud.help_x = if found { place[0].to_f32() + (place[2].to_f32() - HELPER.w) / 2.0 } else { a.hud.x }
+    a.hud.help_y = if found { place[1].to_f32() + place[3].to_f32() * BELOW_BAR } else { a.hud.y }
+}
+
+/// Where the names below the pick bar end, as a share of the screen's height.
+const BELOW_BAR: f32 = 0.09
+
+/// Moves an overlay with the mouse and remembers the place once the button is up. The place in the
+/// window does not help here, because the window moves too.
+fn drag(mut a: App, id: Win, kind: ui.DragKind) needs { std.sys.Fs, ScreenSys } {
+    let at: [i32; 2] = [0, 0]
+    if ScreenSys.mouse(mut at) == 0 { return }
+    let (x, y) = (at[0].to_f32(), at[1].to_f32())
+    let helper = id == .MoveHelper
+    if kind is .Start {
+        a.grip_x = (if helper { a.hud.help_x } else { a.hud.x }) - x
+        a.grip_y = (if helper { a.hud.help_y } else { a.hud.y }) - y
+    }
+    let (left, top) = (x + a.grip_x, y + a.grip_y)
+    if helper {
+        a.hud.help_x = left
+        a.hud.help_y = top
+        a.settings.helper_at = .Some((left, top))
+    } else {
+        a.hud.x = left
+        a.hud.y = top
+        a.settings.x = left
+        a.settings.y = top
+    }
+    if kind is .End | .Cancel { save(mut a) }
+}
+
+fn save(mut a: App) needs { std.sys.Fs } {
+    let saved: Option<()> = try save_settings(a.config, a.settings)
+    if saved is .None { a.desk.error = "Could not save ${a.config}" }
 }
 
 /// Opens the window without a page in mind: the comparison while heroes are being picked.
@@ -248,8 +316,13 @@ fn toggle_overlay(mut a: App) needs { TraySys } {
     TraySys.overlay(if a.desk.overlay { 1 } else { 0 })
 }
 
+fn start_job(a: App, jobs: std.sync.Shared<std.sync.Mutex<Jobs>>, job: Job) {
+    let (friend_id, portraits) = (a.settings.friend_id, a.settings.read_screen)
+    std.sync.Shared.with_mutex(jobs, { mut j => if !j.busy { j.want = .Some(job); j.friend_id = friend_id; j.portraits = portraits } })
+}
+
 /// Does what the window asked of the rest of the app. Returns whether to quit.
-fn grant(mut a: App, wish: Wish, feed: std.sync.Shared<std.sync.Mutex<Feed>>, jobs: std.sync.Shared<std.sync.Mutex<Jobs>>) -> bool needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, TraySys } {
+fn grant(mut a: App, wish: Wish, feed: std.sync.Shared<std.sync.Mutex<Feed>>, jobs: std.sync.Shared<std.sync.Mutex<Jobs>>) -> bool needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, ScreenSys, TraySys } {
     match wish {
         .Nothing => return false
         .Quit => return true
@@ -263,8 +336,16 @@ fn grant(mut a: App, wish: Wish, feed: std.sync.Shared<std.sync.Mutex<Feed>>, jo
         }
         .Start(job) => {
             if a.desk.friend_id() > 0 { a.settings.friend_id = a.desk.friend_id() }
-            let friend_id = a.settings.friend_id
-            std.sync.Shared.with_mutex(jobs, { mut j => if !j.busy { j.want = .Some(job); j.friend_id = friend_id } })
+            start_job(a, jobs, job)
+        }
+        .ShowHelper(on) => a.settings.helper = on
+        .Move(on) => if on { place_helper(mut a) }
+        .ReadScreen(on) => {
+            a.settings.read_screen = on
+            a.desk.read_screen = on
+            std.sync.Shared.with_mutex(feed, { mut f => f.read_screen = on })
+            a.desk.load()
+            if a.desk.portraits_due { start_job(a, jobs, .Portraits) }
         }
         .UseRole(role) => {
             a.settings.role = role
@@ -288,17 +369,14 @@ fn grant(mut a: App, wish: Wish, feed: std.sync.Shared<std.sync.Mutex<Feed>>, jo
             a.desk.error = if done is .None { "Could not change ${gsi_path(dota)}" } else { "" }
         }
     }
-    if wish is .UseRole(_) | .Start(_) | .UseFolder {
-        let saved: Option<()> = try save_settings(a.config, a.settings)
-        if saved is .None { a.desk.error = "Could not save ${a.config}" }
-    }
+    if wish is .UseRole(_) | .Start(_) | .UseFolder | .ShowHelper(_) | .ReadScreen(_) { save(mut a) }
     a.desk.setup = check_setup(a.settings, a.steam)
     a.desk.rev = a.desk.rev + 1
     false
 }
 
-fn run(move app: App, listener: std.os.Fd) needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.tasks.Tasks, TraySys, ui.WindowHost, Web } fails { std.sys.IoError } {
-    let feed = std.sync.Shared.new_mutex<Feed>(Feed { usual: app.hud.usual })
+fn run(move app: App, listener: std.os.Fd) needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.tasks.Tasks, ScreenSys, TraySys, ui.WindowHost, Web } fails { std.sys.IoError } {
+    let feed = std.sync.Shared.new_mutex<Feed>(Feed { usual: app.hud.usual, read_screen: app.settings.read_screen })
     defer std.sync.Shared.release_mutex(move feed)
     let jobs = std.sync.Shared.new_mutex<Jobs>(Jobs {})
     defer std.sync.Shared.release_mutex(move jobs)
@@ -322,6 +400,7 @@ fn run(move app: App, listener: std.os.Fd) needs { std.sys.Env, std.sys.Fs, std.
             }
         }
         let worker = fork { run_jobs(jobs, dir) }
+        let eyes = fork { watch_picks(feed, dir) }
         let r = ui.app.Runner.open<Win, Msg>()
         // With the overlay hidden and the window closed, the tray is still there.
         r.set_quit_policy(if tray { .Explicit } else { .LastWindowClosed })
@@ -329,11 +408,19 @@ fn run(move app: App, listener: std.os.Fd) needs { std.sys.Env, std.sys.Fs, std.
         while !server.is_finished() && r.next(
             mut app,
             declare_windows,
-            { id, a, mut v => if id == Win.Desk { draw_desk(a.desk, mut v) } else { draw(a.hud, mut v) } },
+            { id, a, mut v =>
+                match id {
+                    .Desk => draw_desk(a.desk, mut v)
+                    .Overlay => if a.helping() { draw_help(a.hud, mut v) } else { draw(a.hud, mut v) }
+                    .MoveOverlay => draw_mover(id, "Match overlay", mut v)
+                    .MoveHelper => draw_mover(id, "Draft helper", mut v)
+                }
+            },
             { mut a, move msg, mut cmds =>
                 match msg {
                     .Refresh => if refresh(mut a, feed, jobs) { cmds.quit() }
                     .CloseWindow => a.desk.close()
+                    .Drag(id, kind) => drag(mut a, id, kind)
                     .Do(act) => {
                         let wish = a.desk.act(act, std.sys.Clock.now())
                         if grant(mut a, wish, feed, jobs) { cmds.quit() }
@@ -349,6 +436,7 @@ fn run(move app: App, listener: std.os.Fd) needs { std.sys.Env, std.sys.Fs, std.
         app.desk.save_notes()
         std.sync.Shared.with_mutex(jobs, { mut j => j.stop = true })
         worker.join()
+        eyes.join()
         stop.store(true, .Release)
         match server.join() {
             .Ok(_) => {}
@@ -358,7 +446,7 @@ fn run(move app: App, listener: std.os.Fd) needs { std.sys.Env, std.sys.Fs, std.
 }
 
 /// Runs the app until the player quits it.
-fn start() needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.tasks.Tasks, TraySys, ui.WindowHost, Web } fails { BadSettings, std.os.Errno, std.sys.IoError } {
+fn start() needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.tasks.Tasks, ScreenSys, TraySys, ui.WindowHost, Web } fails { BadSettings, std.os.Errno, std.sys.IoError } {
     let config = settings_path()?
     let settings = load_settings(config)?
     let port = settings.port
@@ -381,7 +469,7 @@ fn start() needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.
     fit(mut hud)
     let steam = steam_folders()
     let desk = Desk {
-        dir, usual: settings.role, role_asked: settings.role_asked, accounts: dota_accounts(steam)
+        dir, usual: settings.role, role_asked: settings.role_asked, helper: settings.helper, read_screen: settings.read_screen, accounts: dota_accounts(steam)
         friend_typed: if settings.friend_id > 0 { "${settings.friend_id}" } else { "" }
         port_note: if settings.port == port { "" } else { "Another program uses port $port, so dota-pt now uses ${settings.port}." }
     }
@@ -392,7 +480,7 @@ fn start() needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.
 
 pub fn main() -> u8 {
     let program = provide { std.sys.Host } { curl_program() }
-    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, TraySys, Curl(program) } {
+    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, ScreenSys, TraySys, Curl(program) } {
         let why = try {
             start()?
             return 0

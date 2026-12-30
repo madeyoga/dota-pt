@@ -1,0 +1,246 @@
+/// Recognizes heroes in a picture of the pick bar, the ten portraits at the top of Dota's screen.
+/// It compares colors with Valve's own portraits. The bar has no fixed place in the code, because
+/// that changes with the resolution and with updates of the game.
+namespace dota_pt
+
+/// Four bytes for each point: blue, green, red and one that is not used.
+pub struct Picture { w: u64, h: u64, bytes: Vec<u8> }
+
+/// The part of a portrait that is compared, in shares of its size: the middle, away from the
+/// slanted sides and the colored line at the top.
+const PART_LEFT: f32 = 0.1875
+const PART_TOP: f32 = 0.0972
+const PART_WIDE: f32 = 0.625
+const PART_HIGH: f32 = 0.8056
+/// That part is shrunk to this many cells.
+const ACROSS: u64 = 16
+const DOWN: u64 = 10
+/// Half as many each way, for looking everywhere quickly.
+const ROUGH_ACROSS: u64 = 8
+const ROUGH_DOWN: u64 = 5
+
+/// How alike a portrait and a hero must be, where 1 is the same. In pictures of Dota, right
+/// answers scored 0.92 and more, and wrong ones 0.83 and less.
+const SURE: f32 = 0.88
+/// How far the second-best hero must be behind.
+const LEAD: f32 = 0.12
+/// An empty place in the bar has less contrast than this, and every portrait has more.
+const LEAST_CONTRAST: f32 = 22.0
+/// Enough in a rough look to be worth a closer one.
+const PROMISING: f32 = 0.75
+
+/// A hero's portrait, shrunk to its cells: blue, green and red of each, written as hex.
+@derive(std.Json)
+pub struct Portrait { name: str, art: str }
+
+/// All portraits, ready to compare. Each has an average of 0 and a length of 1, so that brightness
+/// and contrast do not matter.
+pub struct Gallery { names: Vec<str> = [], fine: Vec<f32> = [], rough: Vec<f32> = [] }
+
+/// Where the bar is, in 1080ths of the screen's height: how high a portrait is and where it starts.
+@derive(Copy, Eq, Show)
+pub struct Bar { high: f32, top: f32 }
+
+/// A hero found in the bar. `x` is the middle of the portrait.
+@derive(Copy)
+priv struct Hit { hero: u64, score: f32, x: f32 }
+
+/// A hero in the bar. The Radiant have the left half.
+@derive(Eq, Show)
+pub struct Spotted { name: str, left: bool, x: i64 }
+
+/// Shrinks a hero's portrait, as Valve publishes it, to its cells.
+pub fn shrink(p: Picture) -> Vec<u8> {
+    let (w, h) = (p.w.to_f32(), p.h.to_f32())
+    let sums = bands(p, h * PART_TOP, h * PART_HIGH, DOWN)
+    let cell = w * PART_WIDE / ACROSS.to_f32()
+    let out: Vec<u8> = []
+    for row in 0..DOWN {
+        for col in 0..ACROSS {
+            let x = w * PART_LEFT + cell * col.to_f32()
+            for c in 0..3u64 { out.push(std.f32.round(between(sums, (row * 3 + c) * (p.w + 1), p.w, x, x + cell)).to_u8()) }
+        }
+    }
+    out
+}
+
+pub fn gallery(portraits: [Portrait]) -> Gallery {
+    let g = Gallery {}
+    for p in portraits {
+        let cells = std.enc.hex_decode_vec(p.art) catch { std.Malformed { .. } => continue }
+        if cells.len() != ACROSS * DOWN * 3 { continue }
+        let fine: Vec<f32> = [b.to_f32() for b in cells]
+        let rough: Vec<f32> = []
+        for row in 0..ROUGH_DOWN {
+            for col in 0..ROUGH_ACROSS {
+                for c in 0..3u64 {
+                    let at = (row * 2 * ACROSS + col * 2) * 3 + c
+                    rough.push((fine[at] + fine[at + 3] + fine[at + ACROSS * 3] + fine[at + ACROSS * 3 + 3]) / 4.0)
+                }
+            }
+        }
+        level(mut fine)
+        level(mut rough)
+        g.names.push(p.name.clone())
+        for f in fine { g.fine.push(f) }
+        for f in rough { g.rough.push(f) }
+    }
+    g
+}
+
+/// Takes the average out and makes the length 1. Returns the contrast there was.
+priv fn level(mut v: Vec<f32>) -> f32 {
+    let n = v.len().to_f32()
+    let sum: f32 = 0.0
+    for x in v { sum = sum + x }
+    let mean = sum / n
+    let squares: f32 = 0.0
+    for i in 0..v.len() { v[i] = v[i] - mean; squares = squares + v[i] * v[i] }
+    let length = std.f32.sqrt(squares)
+    if length > 0.0 { for i in 0..v.len() { v[i] = v[i] / length } }
+    std.f32.sqrt(squares / n)
+}
+
+/// Cuts a strip of the picture into `rows` rows. For each row and color it gives the running sum
+/// from the left, so that the average between any two places takes one subtraction.
+priv fn bands(p: Picture, top: f32, high: f32, rows: u64) -> Vec<f32> {
+    let wide = p.w + 1
+    let out: Vec<f32> = [0.0f32 for _i in 0..rows * 3 * wide]
+    let row_high = high / rows.to_f32()
+    for row in 0..rows {
+        let from = top + row_high * row.to_f32()
+        let to = from + row_high
+        let last = std.num.min(std.f32.ceil(to).to_u64(), p.h)
+        for y in std.f32.floor(from).to_u64()..last {
+            let part = (std.num.min(to, (y + 1).to_f32()) - std.num.max(from, y.to_f32())) / row_high
+            if part <= 0.0 { continue }
+            for c in 0..3u64 {
+                let (into, line) = ((row * 3 + c) * wide + 1, y * p.w * 4 + c)
+                for x in 0..p.w { out[into + x] = out[into + x] + p.bytes[line + x * 4].to_f32() * part }
+            }
+        }
+        for c in 0..3u64 {
+            let into = (row * 3 + c) * wide
+            for x in 0..p.w { out[into + x + 1] = out[into + x + 1] + out[into + x] }
+        }
+    }
+    out
+}
+
+/// The average of one band between two places.
+priv fn between(sums: [f32], start: u64, w: u64, from: f32, to: f32) -> f32 { (sum_to(sums, start, w, to) - sum_to(sums, start, w, from)) / (to - from) }
+
+priv fn sum_to(sums: [f32], start: u64, w: u64, x: f32) -> f32 {
+    let at = std.num.min(std.f32.floor(x).to_u64(), w - 1)
+    let rest = std.num.min(x - at.to_f32(), 1.0f32)
+    sums[start + at] + (sums[start + at + 1] - sums[start + at]) * rest
+}
+
+priv fn likeness(a: [f32], b: [f32], from: u64) -> f32 {
+    let sum = std.simd.f32x8.splat(0.0)
+    let i: u64 = 0
+    while i < a.len() {
+        sum = std.simd.f32x8.fma(std.simd.f32x8.load_slice(a, i), std.simd.f32x8.load_slice(b, from + i), sum)
+        i = i + 8
+    }
+    std.simd.f32x8.reduce_add(sum)
+}
+
+/// Slides along the bar and gives the heroes in it. A rough look also gives the ones that are only
+/// promising.
+priv fn scan(p: Picture, tall: u64, bar: Bar, g: Gallery, rough: bool) -> Vec<Hit> {
+    let (across, down) = if rough { (ROUGH_ACROSS, ROUGH_DOWN) } else { (ACROSS, DOWN) }
+    let unit = tall.to_f32() / 1080.0
+    let (high, wide) = (bar.high * unit, bar.high * unit * 16.0 / 9.0)
+    let sums = bands(p, bar.top * unit + high * PART_TOP, high * PART_HIGH, down)
+    // Each step is half a cell.
+    let step = wide * PART_WIDE / (across * 2).to_f32()
+    let steps = std.f32.floor(p.w.to_f32() / step).to_u64()
+    if steps < across * 2 { return [] }
+    let halves: Vec<f32> = []
+    for band in 0..down * 3 {
+        for i in 0..steps { halves.push(between(sums, band * (p.w + 1), p.w, step * i.to_f32(), step * (i + 1).to_f32())) }
+    }
+    let size = across * down * 3
+    let part: Vec<f32> = [0.0f32 for _i in 0..size]
+    let known: [f32] = if rough { g.rough.view_of() } else { g.fine.view_of() }
+    let hits: Vec<Hit> = []
+    for at in 0..steps - across * 2 + 1 {
+        for row in 0..down {
+            for c in 0..3u64 {
+                let from = (row * 3 + c) * steps + at
+                for col in 0..across { part[(row * across + col) * 3 + c] = (halves[from + col * 2] + halves[from + col * 2 + 1]) / 2.0 }
+            }
+        }
+        if level(mut part) < LEAST_CONTRAST { continue }
+        let (best, second, hero): (f32, f32, u64) = (-1.0, -1.0, 0)
+        for i in 0..g.names.len() {
+            let score = likeness(part, known, i * size)
+            if score > best { second = best; best = score; hero = i } else if score > second { second = score }
+        }
+        if rough && best >= PROMISING || best >= SURE && best - second >= LEAD { hits.push(Hit { hero, score: best, x: step * (at + across).to_f32() }) }
+    }
+    hits.sort_by { a, b => if a.score > b.score { std.Ordering.Less } else if a.score < b.score { std.Ordering.Greater } else { std.Ordering.Equal } }
+    // The best of each portrait. A hero is only in the bar once.
+    let out: Vec<Hit> = []
+    for h in hits { if out.find_index({ o => o.hero == h.hero || std.f32.abs(o.x - h.x) < wide / 2.0 }) is .None { out.push(h) } }
+    out
+}
+
+/// Looks for the bar at every height and size it could have.
+priv fn find_bar(p: Picture, tall: u64, g: Gallery) -> Option<Bar> {
+    let (found, best): (Option<Bar>, f32) = (.None, 0.0)
+    for size in 0..7u64 {
+        for row in 0..10u64 {
+            let bar = Bar { high: 56.0 + size.to_f32() * 4.0, top: row.to_f32() * 3.0 }
+            let hits = scan(p, tall, bar, g, true)
+            if hits.len() > 0 && hits[0].score > best { best = hits[0].score; found = .Some(bar) }
+        }
+    }
+    let .Some(near) = found else { return .None }
+    best = 0.0
+    found = .None
+    for high in [-2.0f32, 0.0, 2.0] {
+        for top in [-1.5f32, 0.0, 1.5] {
+            let bar = Bar { high: near.high + high, top: std.num.max(near.top + top, 0.0f32) }
+            let hits = scan(p, tall, bar, g, false)
+            if hits.len() > 0 && hits[0].score > best { best = hits[0].score; found = .Some(bar) }
+        }
+    }
+    found
+}
+
+/// What was seen during one hero selection.
+pub struct Eyes {
+    gallery: Gallery
+    bar: Option<Bar> = .None
+    /// Looks in a row without any hero.
+    blind: u64 = 0
+    /// The heroes of the last look.
+    last: Vec<Spotted> = []
+    /// The heroes that two looks in a row agreed on.
+    sure: Vec<Spotted> = []
+}
+
+/// How many looks without a hero it takes to search for the bar again, such as after the player
+/// changed the resolution.
+const BLIND: u64 = 12
+
+/// Looks at a picture of the top of the screen. `tall` is the height of the whole screen.
+pub fn Eyes.look(mut e: Eyes, p: Picture, tall: u64) {
+    if e.bar is .None { e.bar = find_bar(p, tall, e.gallery) }
+    let .Some(bar) = e.bar else { e.last = []; return }
+    let now: Vec<Spotted> = []
+    for h in scan(p, tall, bar, e.gallery, false) { now.push(Spotted { name: e.gallery.names[h.hero].clone(), left: h.x * 2.0 < p.w.to_f32(), x: std.f32.round(h.x).to_i64() }) }
+    e.blind = if now.is_empty() { e.blind + 1 } else { 0 }
+    if e.blind >= BLIND { e.bar = .None; e.blind = 0 }
+    // Half a portrait to either side is still the same place.
+    let reach = std.f32.round(bar.high * tall.to_f32() / 1080.0 * 8.0 / 9.0).to_i64()
+    for s in now {
+        if e.last.find_index({ l => l.name == s.name && (l.x - s.x).abs() < reach }) is .None { continue }
+        if e.sure.find_index({ k => k.name == s.name && (k.x - s.x).abs() < reach }) is .Some(_) { continue }
+        e.sure.retain { k => k.name != s.name && (k.x - s.x).abs() >= reach }
+        e.sure.push(s.clone())
+    }
+    e.last = move now
+}

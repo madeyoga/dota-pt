@@ -98,7 +98,7 @@ static void show_menu(void) {
     AppendMenuW(menu, MF_STRING, OPEN_HEROES, L"Compare heroes");
     AppendMenuW(menu, MF_STRING, OPEN_SETTINGS, L"Settings");
     AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
-    AppendMenuW(menu, MF_STRING | (overlay_shown ? MF_CHECKED : 0u), TOGGLE_OVERLAY, L"Show overlay");
+    AppendMenuW(menu, MF_STRING | (overlay_shown ? MF_CHECKED : 0u), TOGGLE_OVERLAY, L"Show match overlay");
     AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
     AppendMenuW(menu, MF_STRING, QUIT, L"Quit");
     SetMenuDefaultItem(menu, OPEN_WINDOW, FALSE);

@@ -48,12 +48,17 @@ pub enum Act {
     RemoveGsi
     Record(bool)
     OpenFolder
+    /// Shows the draft helper over Dota or not.
+    ShowHelper(bool)
+    ReadScreen(bool)
+    /// Lets the player drag the overlays, or puts them down.
+    Move(bool)
     Quit
 }
 
 /// What the window asks of the rest of the app.
 @derive(Copy)
-pub enum Wish { Nothing, CheckSetup, Start(Job), ToggleOverlay, UseRole(Option<Role>), UseFolder, WriteGsi, RemoveGsi, Record(bool), OpenFolder, Quit }
+pub enum Wish { Nothing, CheckSetup, Start(Job), ToggleOverlay, UseRole(Option<Role>), UseFolder, WriteGsi, RemoveGsi, Record(bool), OpenFolder, ShowHelper(bool), ReadScreen(bool), Move(bool), Quit }
 
 const LIMITS: [u64; 4] = [10, 30, 100, 0]
 const MINUTES: [i64; 4] = [5, 10, 15, 20]
@@ -119,6 +124,8 @@ pub struct Desk {
     /// The hero selection in Dota, and how much of it is in `draft` already.
     live: Draft = Draft {}
     followed: u64 = 0
+    /// The heroes on the board that came from the screen.
+    eyed: Vec<str> = []
     pool_typed: str = ""
     judged: Vec<Judged> = []
     versus: str = ""
@@ -127,6 +134,15 @@ pub struct Desk {
     friend_typed: str = ""
     accounts: Vec<i64> = []
     overlay: bool = true
+    helper: bool = true
+    read_screen: bool = false
+    /// Whether there are heroes without a portrait to compare with.
+    portraits_due: bool = false
+    /// The overlays can be dragged.
+    moving: bool = false
+    /// The files are in `data`: while the window is open, and during a hero selection for the
+    /// draft helper.
+    loaded: bool = false
     setup: Setup = Setup {}
     folder_typed: str = ""
     /// Why the port changed at this start, or empty.
@@ -147,25 +163,30 @@ pub fn Desk.show(mut d: Desk, page: Page) needs { std.sys.Clock, std.sys.Fs } {
     d.page = page
     d.menu = .None
     if page is .Heroes { d.side = .Enemy; d.focus = .Some(.Enemy) }
-    if !d.open {
-        d.open = true
-        if d.usual is .Some(r) { d.role = r }
-        d.load()
-        // Last hits only compare well within one role.
-        if d.usual is .Some(r) && d.data.records.find_index({ m => m.role == r.key() }) is .Some(_) { d.filter.role = r.key() }
-        d.rank = std.num.min(std.num.max(d.data.heroes.rank, 0), 7).to_u64()
-        if d.pool().len() > 0 { d.versus = d.pool()[0].clone() } else if d.data.heroes.heroes.len() > 0 { d.versus = d.data.heroes.heroes[0].name.clone() }
-        d.take_sent()
-    }
+    d.open = true
+    if !d.loaded { d.wake() }
     d.build()
+}
+
+/// Reads the files and chooses what to show first.
+priv fn Desk.wake(mut d: Desk) needs { std.sys.Clock, std.sys.Fs } {
+    d.loaded = true
+    if d.usual is .Some(r) { d.role = r }
+    d.load()
+    // Last hits only compare well within one role.
+    if d.usual is .Some(r) && d.data.records.find_index({ m => m.role == r.key() }) is .Some(_) { d.filter.role = r.key() }
+    d.rank = std.num.min(std.num.max(d.data.heroes.rank, 0), 7).to_u64()
+    if d.pool().len() > 0 { d.versus = d.pool()[0].clone() } else if d.data.heroes.heroes.len() > 0 { d.versus = d.data.heroes.heroes[0].name.clone() }
+    d.take_sent()
 }
 
 /// Follows the hero selection in Dota. A new one starts with an empty board on the Heroes page,
 /// without bringing the window to the front.
-pub fn Desk.follow(mut d: Desk, live: Draft) needs { std.sys.Fs } {
+pub fn Desk.follow(mut d: Desk, live: Draft) needs { std.sys.Clock, std.sys.Fs } {
     if d.live.count != live.count {
         d.draft = []
         d.followed = 0
+        d.eyed = []
         d.hero_typed = ""
         d.side = .Enemy
         d.menu = .None
@@ -175,7 +196,11 @@ pub fn Desk.follow(mut d: Desk, live: Draft) needs { std.sys.Fs } {
         if d.usual is .Some(r) { d.role = r }
     }
     d.live = live.clone()
-    if d.open { d.take_sent(); d.build() }
+    if !live.open && !d.open { if d.loaded { d.close() }; return }
+    // The draft helper needs the files too, even when the window is closed.
+    if !d.loaded && !d.helper { return }
+    if d.loaded { d.take_sent() } else { d.wake() }
+    d.build()
 }
 
 /// Puts what Dota sent on the board, once: a hero the player then removes stays away.
@@ -190,23 +215,41 @@ priv fn Desk.take_sent(mut d: Desk) {
         d.side = s.side
         d.put(heroes[at].name)
     }
-    d.side = typed_for
     d.followed = d.live.sent.len()
+    d.take_seen()
+    d.side = typed_for
     if !d.live.mine.is_empty() && heroes.find_index({ h => h.name == d.live.mine }) is .Some(_) {
         d.versus = d.live.mine.clone()
         d.drop_pick(d.live.mine.clone())
     }
 }
 
-/// Closes the window and lets go of everything it read.
+/// Follows the heroes on the screen. One that turns out to be another hero is replaced, but a hero
+/// the player removes stays away.
+priv fn Desk.take_seen(mut d: Desk) {
+    let now: Vec<str> = []
+    for s in d.live.seen {
+        let .Some(side) = d.live.side_of(s) else { return }
+        if s.name == d.live.mine { continue }
+        now.push(s.name.clone())
+        if d.eyed.contains(s.name) || d.draft.find_index({ p => p.name == s.name }) is .Some(_) { continue }
+        d.side = side
+        d.put(s.name)
+    }
+    for name in d.eyed.clone() { if !now.contains(name) { d.drop_pick(name) } }
+    d.eyed = move now
+}
+
+/// Closes the window and lets go of everything it read, except during a hero selection.
 pub fn Desk.close(mut d: Desk) needs { std.sys.Fs } {
     d.save_notes()
+    d.moving = false
+    if d.live.open { d.open = false; d.menu = .None; d.hero_typed = ""; d.pool_typed = ""; d.rev = d.rev + 1; return }
     d = Desk {
         dir: d.dir.clone(), usual: d.usual, friend_typed: d.friend_typed.clone(), accounts: d.accounts.clone(), overlay: d.overlay
         port_note: d.port_note.clone(), role_asked: d.role_asked, recording: d.recording.clone()
         dota_line: d.dota_line.clone(), job_line: d.job_line.clone(), job: d.job, busy: d.busy, rev: d.rev + 1
-        // Closing the window by accident must not cost the picks.
-        draft: if d.live.open { d.draft.clone() } else { [] }, live: d.live.clone(), followed: if d.live.open { d.followed } else { d.live.sent.len() }
+        helper: d.helper, read_screen: d.read_screen, live: d.live.clone(), followed: d.live.sent.len(), eyed: d.live.seen.map { s => s.name.clone() }
     }
 }
 
@@ -220,6 +263,8 @@ pub fn Desk.load(mut d: Desk) needs { std.sys.Clock, std.sys.Fs } {
     }
     d.data.heroes.heroes.sort_by { a, b => a.label.cmp(b.label) }
     d.heroes_due = !d.data.heroes.is_fresh(std.sys.Clock.wall().ns / 1_000_000_000)
+    let known: Vec<str> = if d.read_screen { load_portraits(std.path.join(d.dir, "portraits.json")).map { p => p.name.clone() } } else { [] }
+    d.portraits_due = d.read_screen && d.data.heroes.heroes.find_index({ h => !known.contains(h.name) }) is .Some(_)
     let days: Vec<str> = []
     for r in d.data.records {
         let offset: Option<i64> = try std.sys.Clock.zone_offset(std.time.Timestamp { ns: r.start * 1_000_000_000 })
@@ -240,6 +285,11 @@ pub fn Desk.name(d: Desk, hero: str) -> str { hero_label(hero, d.data.heroes.her
 /// Works out what the page shows.
 pub fn Desk.build(mut d: Desk) {
     d.rev = d.rev + 1
+    // The draft helper shows the comparison too, whatever page is open.
+    if d.page is .Heroes || d.live.open {
+        let pool = if d.all_heroes { Vec.new<str>() } else { d.pool() }
+        d.judged = compare(pool, d.role, d.rank, d.draft, d.data.heroes.heroes, d.data.records)
+    }
     match d.page {
         .History => d.build_history()
         .Review => {
@@ -248,11 +298,7 @@ pub fn Desk.build(mut d: Desk) {
             d.choices = move rows
             d.enough_choices = enough
         }
-        .Heroes => {
-            let pool = if d.all_heroes { Vec.new<str>() } else { d.pool() }
-            d.judged = compare(pool, d.role, d.rank, d.draft, d.data.heroes.heroes, d.data.records)
-            d.matchups = matchup_rows(d.versus, d.data.heroes.heroes)
-        }
+        .Heroes => d.matchups = matchup_rows(d.versus, d.data.heroes.heroes)
         .Settings => {}
     }
 }
@@ -497,6 +543,9 @@ pub fn Desk.act(mut d: Desk, a: Act, now: u64) -> Wish needs { std.sys.Fs } {
         .RemoveGsi => wish = .RemoveGsi
         .Record(on) => wish = .Record(on)
         .OpenFolder => wish = .OpenFolder
+        .ShowHelper(on) => { d.helper = on; wish = .ShowHelper(on) }
+        .ReadScreen(on) => wish = .ReadScreen(on)
+        .Move(on) => { d.moving = on; wish = .Move(on) }
         .Quit => wish = .Quit
     }
     if light { d.rev = d.rev + 1 } else { d.build() }

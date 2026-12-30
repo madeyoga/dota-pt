@@ -161,6 +161,9 @@ pub struct Judged {
     matchups: f64
     good: Vec<str>
     bad: Vec<str>
+    /// The enemies in `good` and in `bad`.
+    beats: Vec<str>
+    loses_to: Vec<str>
     games: i64
     wins: i64
     /// Already picked or banned.
@@ -237,7 +240,7 @@ priv struct Matchup { at: u64, lane: bool, edge: Edge }
 /// Rates one hero against the draft.
 fn judge(h: Hero, role: Role, rank: u64, draft: [Pick], heroes: [Hero], records: [MatchRecord]) -> Judged {
     let base = h.rate_at(rank)
-    let out = Judged { name: h.name.clone(), label: h.label.clone(), chance: 0.0, matchups: 0.0, good: [], bad: [], games: 0, wins: 0, taken: false }
+    let out = Judged { name: h.name.clone(), label: h.label.clone(), chance: 0.0, matchups: 0.0, good: [], bad: [], beats: [], loses_to: [], games: 0, wins: 0, taken: false }
     for r in records {
         if r.hero != h.name || r.role != role.key() { continue }
         if r.won is .Some(w) { out.games = out.games + 1; if w { out.wins = out.wins + 1 } }
@@ -263,7 +266,7 @@ fn judge(h: Hero, role: Role, rank: u64, draft: [Pick], heroes: [Hero], records:
         if std.f64.abs(s.edge.shift) <= WORTH_SAYING { continue }
         let well = s.edge.shift > 0.0
         let line = "${heroes[s.at].label}${if s.lane { " in lane" } else { "" }}: ${percent(s.edge.wins.to_f64() / s.edge.games.to_f64())} of ${s.edge.games} games"
-        if well { out.good.push(line) } else { out.bad.push(line) }
+        if well { out.good.push(line); out.beats.push(heroes[s.at].label.clone()) } else { out.bad.push(line); out.loses_to.push(heroes[s.at].label.clone()) }
     }
     if allies.len() >= 2 {
         for (tag, need) in [("Disabler", "stun or other disable"), ("Durable", "tanky hero")] {

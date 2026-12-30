@@ -2,6 +2,7 @@
 namespace dota_pt
 
 const API: str = "https://api.opendota.com/api"
+const PORTRAITS: str = "https://cdn.cloudflare.steamstatic.com/apps/dota2/images/dota_react/heroes"
 /// How many past matches to list, and how many of them to read in detail in one run. OpenDota
 /// allows 60 requests a minute without a key.
 const LISTED: u64 = 100
@@ -224,8 +225,12 @@ pub fn DamageTypes.split(t: DamageTypes, received: Option<std.json.Value>) -> Da
     out
 }
 
-/// Requests to OpenDota.
-pub shareable service Web { fn send(path: str, method: str) -> str fails { ImportFailed } }
+/// Requests to OpenDota, and to Valve for the portraits.
+pub shareable service Web {
+    fn send(path: str, method: str) -> str fails { ImportFailed }
+    /// Saves the portraits of these heroes in `folder`, as far as Valve has them.
+    fn portraits(names: [str], folder: str) fails { ImportFailed }
+}
 
 fn fetch(path: str) -> str needs { Web } fails { ImportFailed } { Web.send(path, "GET")? }
 
@@ -236,6 +241,7 @@ pub fn curl_program() -> str needs { std.sys.Env } {
 
 pub layer Curl(program: str): Web needs { std.sys.Process } {
     fn send(path: str, method: str) -> str fails { ImportFailed } { curl(program, path, method)? }
+    fn portraits(names: [str], folder: str) fails { ImportFailed } { curl_portraits(program, names, folder)? }
 }
 
 priv fn curl(program: str, path: str, method: str) -> str needs { std.sys.Process } fails { ImportFailed } {
@@ -246,6 +252,17 @@ priv fn curl(program: str, path: str, method: str) -> str needs { std.sys.Proces
         std.sys.IoError { kind, .. } => fail ImportFailed { why: "could not start $program: $kind" }
     }
     done.stdout.clone()
+}
+
+/// One curl for all of them, so that they share a connection. It puts each name where `#1` is.
+priv fn curl_portraits(program: str, names: [str], folder: str) needs { std.sys.Process } fails { ImportFailed } {
+    let cmd = std.sys.command(program)
+    for a in ["--silent", "--show-error", "--fail", "--proto", "=https", "--max-time", "60", "--output", std.path.join(folder, "#1.png"), "$PORTRAITS/{${std.text.join(names.to_vec(), ",")}}.png"] { std.sys.arg(mut cmd, a) }
+    let _done = std.sys.Process.run(cmd) catch {
+        // A hero without a portrait must not stop the others.
+        std.sys.Nonzero { output } => if output.stderr.contains("404") { return } else { fail ImportFailed { why: "Valve's site did not answer: ${output.stderr.trim()}" } }
+        std.sys.IoError { kind, .. } => fail ImportFailed { why: "could not start $program: $kind" }
+    }
 }
 
 /// Waits long enough to stay under 60 requests a minute.

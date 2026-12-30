@@ -17,6 +17,8 @@ pub struct Feed {
     /// A file for raw updates, or empty, and when the last one was added to it.
     recording: str = ""
     raw_at: u64 = 0
+    /// Whether to read the picks from the screen.
+    read_screen: bool = false
     /// The role the player usually plays.
     usual: Option<Role> = .None
     /// Another start of dota-pt asked this one to open its window.

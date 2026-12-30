@@ -18,6 +18,11 @@ pub struct Pick {
 @derive(Eq, Show)
 pub struct Sent { name: str = "", id: i64 = 0, side: Side }
 
+/// How looking at the screen went: turned off, without portraits to compare with, with Dota's
+/// window out of sight, or fine.
+@derive(Copy, Eq, Show)
+pub enum Looked { Off, NoPortraits, Hidden, Seen }
+
 /// The last hero selection. While the player is in a match, Dota always sends their own hero. It
 /// is not known to send the other picks in every mode, so the window says what arrived.
 @derive(Eq)
@@ -33,6 +38,13 @@ pub struct Draft {
     sent: Vec<Sent> = []
     /// Whether the updates had a draft section at all, even an empty one.
     has_section: bool = false
+    /// Whether the player is on the Radiant side, once Dota said so.
+    radiant: Option<bool> = .None
+    /// The heroes recognized on the screen.
+    seen: Vec<Spotted> = []
+    looked: Looked = .Off
+    /// The last picture of the pick bar was saved, because heroes are missing.
+    bar_saved: bool = false
 }
 
 /// Follows an update. A match that is only watched does not count.
@@ -40,27 +52,29 @@ pub fn Draft.update(mut d: Draft, u: Update, body: str) {
     let state = if u.map is .Some(m) { m.game_state.replace("DOTA_GAMERULES_STATE_", "") } else { "" }
     let picking = state == "HERO_SELECTION"
     d.open = picking || state == "STRATEGY_TIME" || state == "TEAM_SHOWCASE" || state == "WAIT_FOR_MAP_TO_LOAD"
-    let seen: Option<Seen> = if d.open { try read_seen(body) } else { .None }
-    if !d.open || (seen is .Some(s) && s.watching) { d.picking = false; d.open = false; return }
+    let read: Option<Section> = if d.open { try read_section(body) } else { .None }
+    if !d.open || (read is .Some(s) && s.watching) { d.picking = false; d.open = false; return }
     if picking && !d.picking { d = Draft { open: true, count: d.count + 1 } }
     d.picking = picking
     if !u.hero_name().is_empty() { d.mine = u.hero_name() }
-    if seen is .Some(s) {
+    if read is .Some(s) {
+        if s.radiant is .Some(_) { d.radiant = s.radiant }
         d.has_section = d.has_section || s.section
         for x in s.heroes { if !d.sent.contains(x) { d.sent.push(x.clone()) } }
     }
 }
 
-priv struct Seen { watching: bool = false, section: bool = false, heroes: Vec<Sent> = [] }
+priv struct Section { watching: bool = false, section: bool = false, radiant: Option<bool> = .None, heroes: Vec<Sent> = [] }
 
-priv fn read_seen(body: str) -> Seen fails { std.json.Bad } {
+priv fn read_section(body: str) -> Section fails { std.json.Bad } {
     let doc = std.json.Cursor.new(std.bytes.of_str(body).view_of())
-    let out = Seen {}
+    let out = Section {}
     let mine = ""
     if doc.opt_field("player")? is .Some(player) {
         // A spectator gets every player here, by team.
         if player.opt_field("team2")? is .Some(_) || player.opt_field("team3")? is .Some(_) { out.watching = true; return out }
         mine = player.opt_str("team_name")? ?? ""
+        if mine == "radiant" || mine == "dire" { out.radiant = .Some(mine == "radiant") }
     }
     let .Some(draft) = doc.opt_field("draft")? else { return out }
     out.section = true
@@ -92,6 +106,24 @@ pub fn Draft.said(d: Draft) -> str {
     if !d.sent.is_empty() { return "In the last hero selection, Dota sent picks or bans of other players." }
     if d.has_section { return "In the last hero selection, Dota sent an empty draft: no picks of other players." }
     "In the last hero selection, Dota sent no draft."
+}
+
+/// How reading the screen went in the last hero selection, or empty when it was off.
+pub fn Draft.saw(d: Draft) -> str {
+    let found = d.seen.len()
+    match d.looked {
+        .Off => ""
+        .NoPortraits => "In the last hero selection, there were no portraits to compare with."
+        .Hidden => "In the last hero selection, Dota's window was not in sight. In Dota, set the display mode to borderless window."
+        .Seen => "In the last hero selection, $found of 10 heroes were recognized.${if d.bar_saved { " The picture is in ${BAR_PICTURE}, among your files." } else { "" }}"
+    }
+}
+
+/// The side a hero on the screen is on, or `.None` as long as the player's side is not known. The
+/// player's own hero gives it away too.
+pub fn Draft.side_of(d: Draft, s: Spotted) -> Option<Side> {
+    let mine = if d.seen.find_index({ x => x.name == d.mine }) is .Some(i) { Option<bool>.Some(d.seen[i].left) } else { d.radiant }
+    if mine is .Some(left) { .Some(if s.left == left { Side.Teammate } else { Side.Enemy }) } else { .None }
 }
 
 /// Every way to give out the roles has a number; these find a hero's role in it.

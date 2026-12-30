@@ -1,0 +1,90 @@
+/// The draft helper: a strip over Dota with the best of the player's heroes while heroes are being
+/// picked, and the panels that stand in for the overlays while the player moves them.
+namespace dota_pt
+
+/// One hero to pick, with the enemies that speak for and against it.
+pub struct Card { name: str, chance: str, best: bool, good: str, bad: str }
+
+pub struct Help { title: str, against: str, cards: Vec<Card> }
+
+const CARDS: u64 = 4
+const CARD_WIDTH: f32 = 184.0
+/// The strip keeps its size, so that nothing moves while heroes are picked.
+const HELPER: ui.Size = ui.Size { w: 756.0, h: 104.0 }
+
+/// What the strip shows, from the comparison on the Heroes page, or only the player's own hero once
+/// it is picked. `.None` without hero results.
+pub fn Desk.help(d: Desk) -> Option<Help> {
+    let role = std.text.ascii_lower_str(d.role.label())
+    let cards: Vec<Card> = []
+    // Once the player has a hero, only that one matters.
+    let mine = d.live.mine
+    let judged = if mine.is_empty() { d.judged.clone() } else { compare([mine.clone()], d.role, d.rank, d.draft, d.data.heroes.heroes, d.data.records) }
+    for j in judged {
+        if j.taken || cards.len() == CARDS { break }
+        cards.push(Card {
+            name: j.label.clone(), chance: percent(j.chance), best: judged[0].chance - j.chance < EVEN
+            good: first_ones(std.text.join(j.beats, ", "), CARD_WIDTH - 66.0), bad: first_ones(std.text.join(j.loses_to, ", "), CARD_WIDTH - 66.0)
+        })
+    }
+    if cards.is_empty() { return .None }
+    let (lane, others): (Vec<str>, Vec<str>) = ([], [])
+    for p in d.draft {
+        if p.side != .Enemy { continue }
+        if shares_lane(d.role, p.role) { lane.push("${d.name(p.name)} (${std.text.ascii_lower_str(p.role.label())})") } else { others.push(d.name(p.name)) }
+    }
+    for o in others { lane.push(o.clone()) }
+    let whose = d.all_heroes || d.pool().is_empty()
+    .Some(Help {
+        title: if !mine.is_empty() { "Your hero" } else if whose { "Heroes for $role" } else { "Your $role heroes" }, cards
+        against: if lane.is_empty() { "No enemy picks yet" } else { first_ones("Against ${std.text.join(lane, ", ")}", HELPER.w - 180.0) }
+    })
+}
+
+fn draw_help(h: Hud, mut v: ui.View<Msg>) {
+    let .Some(help) = h.help else { return }
+    let panel = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x0b0f14, 0.86)), radius: 8.0 })
+    let hair = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xffffff, 0.14)) })
+    v.col("window", ui.Box { h: .Fill, align: .Center }) { mut v =>
+        v.col("panel", ui.Box { w: .Hug, style: panel, pad: ui.Insets.xy(10.0, 8.0), gap: 6.0 }) { mut v =>
+            v.row("top", ui.Box { h: .Fixed(18.0), gap: 24.0, align: .Center, justify: .SpaceBetween }) { mut v =>
+                say_line(mut v, "title", help.title, 13.0, ui.FACE_MEDIUM, soft())
+                say_line(mut v, "against", help.against, 13.0, ui.FACE_REGULAR, soft())
+            }
+            v.row("cards", ui.Box { w: .Hug }) { mut v =>
+                for i in 0..help.cards.len() {
+                    let c = help.cards[i].clone()
+                    v.row_ix(i, ui.Box { w: .Fixed(CARD_WIDTH), h: .Fixed(62.0) }) { mut v =>
+                        if i > 0 { v.rect("split", ui.Box { w: .Fixed(1.0), h: .Fixed(62.0), style: hair }) }
+                        v.col("card", ui.Box { pad: ui.Insets { left: if i > 0 { 10.0 } else { 0.0 }, top: 0.0, right: 10.0, bottom: 0.0 }, gap: 2.0 }) { mut v =>
+                            v.row("hero", ui.Box { h: .Fixed(24.0), align: .Center, justify: .SpaceBetween }) { mut v =>
+                                say_line(mut v, "name", c.name, 15.0, ui.FACE_MEDIUM, if c.best { white() } else { soft() })
+                                say_line(mut v, "chance", c.chance, 15.0, ui.FACE_MEDIUM, if c.best { white() } else { soft() })
+                            }
+                            because(mut v, "good", "Good vs", c.good)
+                            because(mut v, "bad", "Weak vs", c.bad)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn because(mut v: ui.View<Msg>, key: str, label: str, names: str) {
+    if names.is_empty() { return }
+    v.row(key, ui.Box { h: .Fixed(17.0), gap: 5.0, align: .Center }) { mut v =>
+        say_line(mut v, "label", label, 12.0, ui.FACE_REGULAR, gray())
+        say_line(mut v, "names", names, 13.0, ui.FACE_REGULAR, white())
+    }
+}
+
+/// Stands in for an overlay while the player moves it. It is as large as the overlay can get.
+fn draw_mover(id: Win, title: str, mut v: ui.View<Msg>) {
+    let style = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x0b0f14, 0.86)), radius: 8.0, border_w: 2.0, border: .Some(amber()) })
+    v.col("window", ui.Box { h: .Fill, style, align: .Center, justify: .Center, gap: 4.0 }) { mut v =>
+        v.on_drag { ev => .Some(.Drag(id, ev.kind)) }
+        say_line(mut v, "title", title, 15.0, ui.FACE_MEDIUM, white())
+        say_line(mut v, "how", "Drag it where you want it", 13.0, ui.FACE_REGULAR, soft())
+    }
+}

@@ -730,3 +730,165 @@ test "keeps the heroes of each role and at most five enemies" {
         assert d.draft.len() == 5 && d.draft[4].side == Side.Banned
     }
 }
+
+/// A made-up portrait: a few big spots in the hero's own colors.
+priv fn painted(i: u64) -> Picture {
+    let p = Picture { w: 128, h: 72, bytes: [0u8 for _x in 0..128 * 72 * 4] }
+    for y in 0u64..72 { for x in 0u64..128 { for c in 0u64..3 {
+        let spot = (x / 26 * 7 + y / 18 * 13 + i * 31 + c * 5) * (i * 2 + 17 + c)
+        p.bytes[(y * 128 + x) * 4 + c] = (spot * 37 % 211 + 20).to_u8()
+    } } }
+    p
+}
+
+priv fn painted_heroes() -> Vec<Portrait> { [Portrait { name: "h$i", art: std.enc.hex_str(shrink(painted(i))) } for i in 0u64..24] }
+
+/// The top of a 1920 wide screen, with these heroes in the places from 0 to 9.
+priv fn pick_bar(heroes: [(u64, u64)]) -> Picture {
+    let p = Picture { w: 1920, h: 110, bytes: [30u8 for _x in 0..1920u64 * 110 * 4] }
+    for h in heroes {
+        let left = 190 + h.0 * 125 + if h.0 > 4 { 320u64 } else { 0 }
+        let art = painted(h.1)
+        for y in 0u64..66 { for x in 0u64..117 { for c in 0u64..3 {
+            p.bytes[((y + 3) * 1920 + left + x) * 4 + c] = art.bytes[(y * 72 / 66 * 128 + x * 128 / 117) * 4 + c]
+        } } }
+    }
+    p
+}
+
+test "recognizes the portraits at the top of the screen" {
+    let e = Eyes { gallery: gallery(painted_heroes()) }
+    e.look(pick_bar([]), 1080)
+    assert e.last.is_empty() && e.sure.is_empty()
+    let some = pick_bar([(0, 3), (4, 11), (5, 7), (9, 20)])
+    e.look(some, 1080)
+    // One look alone may be a picture in between two others.
+    assert e.last.len() == 4 && e.sure.is_empty()
+    e.look(some, 1080)
+    let names: Vec<str> = [if s.left { "left ${s.name}" } else { "right ${s.name}" } for s in e.sure]
+    names.sort()
+    assert names == ["left h11", "left h3", "right h20", "right h7"]
+    // Another hero in the same place replaces the first one, and an empty place changes nothing.
+    let next = pick_bar([(0, 5), (4, 11)])
+    e.look(next, 1080)
+    e.look(next, 1080)
+    let after: Vec<str> = [s.name.clone() for s in e.sure]
+    after.sort()
+    assert after == ["h11", "h20", "h5", "h7"]
+}
+
+test "keeps the picture when it did not recognize all heroes" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/d")?
+        let w = Watch { eyes: Eyes { gallery: gallery(painted_heroes()) } }
+        assert !w.save_picture("/d")
+        w.see(pick_bar([(1, 2), (6, 8)]), 1080)
+        w.see(pick_bar([(1, 2), (6, 8)]), 1080)
+        // Heroes go out of sight again when the selection ends.
+        w.see(pick_bar([]), 1080)
+        assert w.looked == Looked.Seen && w.eyes.sure.len() == 2 && w.save_picture("/d")
+        let saved = image.decode(std.sys.Fs.read("/d/pick-bar.png")?, image.Caps.default())?
+        assert saved.w == 1920 && saved.h == 110 && saved.pixels[(20 * 1920 + 330) * 4] != 30
+        let all = Watch { eyes: Eyes { gallery: gallery(painted_heroes()) } }
+        for _i in 0u64..2 { all.see(pick_bar([(0, 0), (1, 1), (2, 2), (3, 3), (4, 4), (5, 5), (6, 6), (7, 7), (8, 8), (9, 9)]), 1080) }
+        assert all.eyes.sure.len() == 10 && !all.save_picture("/d")
+    }
+}
+
+/// Has the portrait of every hero except Zeus.
+priv layer FakePortraits: Web needs { std.sys.Fs } {
+    fn send(_path: str, _method: str) -> str fails { ImportFailed } { fail ImportFailed { why: "not asked for" } }
+    fn portraits(names: [str], folder: str) fails { ImportFailed } {
+        for i in 0..names.len() {
+            if names[i] == "zuus" { continue }
+            let art = painted(i)
+            for at in 0u64..128 * 72 { art.bytes[at * 4 + 3] = 255 }
+            let png = image.png_encode(image.Image { w: 128, h: 72, pixels: art.bytes }) catch { _ => fail ImportFailed { why: "png" } }
+            let _done: Option<()> = try std.sys.Fs.write(std.path.join(folder, "${names[i]}.png"), png)
+        }
+    }
+}
+
+test "downloads portraits and keeps an older one that is missing" {
+    let jobs = std.sync.Shared.new_mutex<Jobs>(Jobs {})
+    defer std.sync.Shared.release_mutex(move jobs)
+    provide { std.sys.MemFs, JobLines(jobs.share()), FakePortraits } {
+        let early = try { update_portraits("/d")?; false } catch { ImportFailed { .. } => true, std.sys.IoError { .. } => false }
+        assert early
+        let heroes = some_heroes()
+        heroes.push(hero(9, "../evil", "Evil", "", 500, []))
+        write_whole("/d/heroes.json", std.json.encode(HeroData { fetched: 1, heroes }))?
+        write_whole("/d/portraits.json", r#"[{"name":"zuus","art":"00"}]"#)?
+        update_portraits("/d")?
+        let all = load_portraits("/d/portraits.json")
+        assert all.map { p => p.name.clone() } == ["zuus", "lina", "axe"] || all.map { p => p.name.clone() } == ["zuus", "axe", "lina"]
+        assert all[0].art == "00" && all[1].art.len() == 960
+        assert std.sync.Shared.with_mutex(jobs, { j => j.line.starts_with("2 of 3 portraits") })
+    }
+}
+
+test "tells teammates from enemies on the screen" {
+    let d = Draft {}
+    follow(mut d, picking("HERO_SELECTION", "\"player\":{\"team_name\":\"dire\"},\"hero\":{\"id\":-1}"))?
+    d.seen = [Spotted { name: "lina", left: true, x: 200 }, Spotted { name: "axe", left: false, x: 1200 }]
+    assert d.side_of(d.seen[0]) == Option<Side>.Some(.Enemy) && d.side_of(d.seen[1]) == Option<Side>.Some(.Teammate)
+    // Without a team, the player's own hero tells, and before that nothing does.
+    d.radiant = .None
+    assert d.side_of(d.seen[0]) is .None
+    d.mine = "lina"
+    assert d.side_of(d.seen[1]) == Option<Side>.Some(.Enemy)
+    assert d.saw().is_empty()
+    d.looked = .Seen
+    assert d.saw() == "In the last hero selection, 2 of 10 heroes were recognized."
+}
+
+test "fills the board from the screen, also with the window closed" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        let d = Desk { dir: "/d", usual: .Some(.Mid) }
+        write_whole("/d/heroes.json", std.json.encode(HeroData { fetched: 1, heroes: some_heroes() }))?
+        write_whole("/d/pools.json", r#"[{"role":"mid","heroes":["lina"]}]"#)?
+        let live = Draft { picking: true, open: true, count: 1, radiant: .Some(true) }
+        d.follow(live)
+        let .Some(empty) = d.help() else { fail std.NotFound {} }
+        assert !d.open && empty.title == "Your mid heroes" && empty.against == "No enemy picks yet" && empty.cards.map { c => c.name.clone() } == ["Lina"]
+        live.seen = [Spotted { name: "zuus", left: false, x: 1200 }]
+        d.follow(live)
+        assert d.draft.map { p => p.name.clone() } == ["zuus"] && d.draft[0].side == Side.Enemy
+        let .Some(help) = d.help() else { fail std.NotFound {} }
+        assert help.against.contains("Zeus")
+        // Another hero in the same place takes over, and one the player removed stays away.
+        live.seen = [Spotted { name: "axe", left: false, x: 1200 }]
+        d.follow(live)
+        assert d.draft.map { p => p.name.clone() } == ["axe"]
+        d.show(.Heroes)
+        let _a = d.act(.DropPick("axe"), 0)
+        d.close()
+        d.follow(live)
+        assert d.draft.is_empty() && d.loaded
+        // The player's own hero is the only one left to rate.
+        live.mine = "axe"
+        live.seen.push(Spotted { name: "axe", left: true, x: 300 })
+        d.follow(live)
+        let .Some(own) = d.help() else { fail std.NotFound {} }
+        assert own.title == "Your hero" && own.cards.map { c => c.name.clone() } == ["Axe"]
+        // After the hero selection, a closed window holds nothing.
+        live.open = false
+        d.follow(live)
+        assert !d.loaded && d.data.heroes.heroes.is_empty()
+        // Without the helper and the window, nothing is read at all.
+        d.helper = false
+        d.follow(Draft { picking: true, open: true, count: 2 })
+        assert !d.loaded
+    }
+}
+
+test "remembers the draft helper and that the player allowed reading the screen" {
+    let fresh = parse_settings("[gsi]\nport = 1\ntoken = \"abc\"\n")?
+    assert fresh.helper && !fresh.read_screen && fresh.helper_at is .None
+    provide { std.sys.MemFs } {
+        save_settings(CFG, Settings { token: "abc", helper: false, helper_at: .Some((-300.0, 97.5)), read_screen: true, friend_id: 42 })?
+        let saved = parse_settings(std.sys.Fs.read_text(CFG)?)?
+        let .Some(at) = saved.helper_at else { fail std.NotFound {} }
+        assert !saved.helper && saved.read_screen && at.0 == -300.0 && at.1 == 97.5 && saved.friend_id == 42
+    }
+}

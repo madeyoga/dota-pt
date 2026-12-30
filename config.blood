@@ -8,6 +8,12 @@ pub struct Settings {
     /// Overlay position, from the top left of the main display.
     x: f32 = 24.0
     y: f32 = 120.0
+    /// Whether to show the draft helper over Dota while heroes are being picked, and where, once
+    /// the player moved it. Otherwise it is below the pick bar.
+    helper: bool = true
+    helper_at: Option<(f32, f32)> = .None
+    /// Whether to read the picks from Dota's screen. Only the player turns this on.
+    read_screen: bool = false
     /// The `dota 2 beta` folder, when the player had to give it. Empty to look it up in Steam.
     dota: str = ""
     /// The role the player usually plays.
@@ -50,6 +56,11 @@ pub fn parse_settings(text: str) -> Settings fails { BadSettings } {
         if number(o, "x") is .Some(x) { s.x = x }
         if number(o, "y") is .Some(y) { s.y = y }
     }
+    if doc.get("draft") is .Some(o) {
+        s.helper = o.get_bool("helper") ?? true
+        s.read_screen = o.get_bool("read_screen") ?? false
+        if number(o, "x") is .Some(x) && number(o, "y") is .Some(y) { s.helper_at = .Some((x, y)) }
+    }
     if doc.get_str("role") is .Some(role) {
         s.role_asked = true
         s.role = parse_role(role)
@@ -78,6 +89,8 @@ pub fn save_settings(path: str, s: Settings) needs { std.sys.Fs } fails { std.sy
     let role = if s.role is .Some(r) { r.key() } else { "" }
     let text = if s.role_asked { "role = \"$role\"\n\n" } else { "" }
     text.push("[gsi]\nport = ${s.port}\ntoken = \"${s.token}\"\n\n[overlay]\nx = ${s.x}\ny = ${s.y}\n")
+    text.push("\n[draft]\nhelper = ${s.helper}\nread_screen = ${s.read_screen}\n")
+    if s.helper_at is .Some(at) { text.push("x = ${at.0}\ny = ${at.1}\n") }
     if s.friend_id > 0 { text.push("\n[opendota]\nfriend_id = ${s.friend_id}\n") }
     if !s.dota.is_empty() { text.push("\n[dota]\npath = ${toml.format_toml_string(s.dota)}\n") }
     write_whole(path, text)?

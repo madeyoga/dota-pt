@@ -2,13 +2,15 @@
 namespace dota_pt
 
 @derive(Copy, Eq, Show)
-pub enum Job { Import, Heroes }
+pub enum Job { Import, Heroes, Portraits }
 
 pub struct Jobs {
     /// Asked for but not started.
     want: Option<Job> = .None
     /// The friend ID to use.
     friend_id: i64 = 0
+    /// Whether new hero results also need new portraits.
+    portraits: bool = false
     busy: bool = false
     /// The one that runs or ran last.
     job: Job = .Import
@@ -23,7 +25,7 @@ pub struct Jobs {
 fn say(line: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(line) }
 
 /// Shows what a job says in the window.
-priv layer JobLines(move jobs: std.sync.Shared<std.sync.Mutex<Jobs>>): std.sys.Stdio {
+layer JobLines(move jobs: std.sync.Shared<std.sync.Mutex<Jobs>>): std.sys.Stdio {
     fn read_in(mut _into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } { 0 }
     fn write_out(_b: [u8]) fails { std.sys.IoError } {}
     fn write_err_bytes(_b: [u8]) fails { std.sys.IoError } {}
@@ -37,16 +39,20 @@ priv layer UntilStop(move jobs: std.sync.Shared<std.sync.Mutex<Jobs>>): Web need
         if std.sync.Shared.with_mutex(jobs, { j => j.stop }) { fail ImportFailed { why: "dota-pt is closing" } }
         Web.send(path, method)?
     }
+    fn portraits(names: [str], folder: str) fails { ImportFailed } {
+        if std.sync.Shared.with_mutex(jobs, { j => j.stop }) { fail ImportFailed { why: "dota-pt is closing" } }
+        Web.portraits(names, folder)?
+    }
 }
 
 /// Runs jobs one at a time until the app closes.
 pub fn run_jobs(jobs: std.sync.Shared<std.sync.Mutex<Jobs>>, dir: str) needs { std.sys.Clock, std.sys.Fs, Web } {
     loop {
-        let (stop, next, friend_id) = std.sync.Shared.with_mutex(jobs, { mut j =>
+        let (stop, next, friend_id, portraits) = std.sync.Shared.with_mutex(jobs, { mut j =>
             let next = j.want
             j.want = .None
             if next is .Some(job) { j.busy = true; j.job = job; j.line = "Starting..." }
-            (j.stop, next, j.friend_id)
+            (j.stop, next, j.friend_id, j.portraits)
         })
         if stop { return }
         let .Some(job) = next else {
@@ -60,8 +66,10 @@ pub fn run_jobs(jobs: std.sync.Shared<std.sync.Mutex<Jobs>>, dir: str) needs { s
                     .Heroes => {
                         say("Downloading hero results. This takes about 4 minutes.")
                         update_heroes(std.path.join(dir, "heroes.json"), friend_id)?
+                        if portraits { update_portraits(dir)? }
                         say("Hero results are up to date.")
                     }
+                    .Portraits => update_portraits(dir)?
                 }
             }
             Option<str>.None

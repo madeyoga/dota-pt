@@ -647,16 +647,53 @@ fn heroes_page(d: Desk, width: f32, mut v: ui.View<Msg>) {
         v.col("picks", ui.Box { w: .Fixed(left), gap: 16.0 }) { mut v => picks_part(d, narrow, mut v) }
         v.col("answer", ui.Box {}) { mut v => compare_part(d, all, pool, width - left - BOARD_GAP, mut v) }
     }
-    let role = std.text.ascii_lower_str(d.role.label())
-    section(mut v, "pool", "Change your $role heroes", "Saved for this role only. With no heroes here, the comparison uses all heroes for the role.") { mut v =>
-        hero_field(mut v, d, false, "Add a hero", d.pool_typed, .Fixed(240.0), { name => .AddPool(name.clone()) }) { move text => .Do(.TypePool(move text)) }
-        names_in_rows(mut v, "names", pool, 4, d) { name => .DropPool(name.clone()) }
-        let played = if pool.is_empty() { most_played(d.data.records, d.role, heroes) } else { [] }
-        if !played.is_empty() { button(mut v, "played", "Use my most played: ${std.text.join(played.map { h => d.name(h) }, ", ")}", false, .MostPlayed) }
-    }
     section(mut v, "matchups", "Matchups", "Win rate and games against each hero in professional matches of the last year, best and worst first after allowing for small numbers.") { mut v =>
         choice(mut v, d, "hero", "Hero", .Versus, 220.0)
         table(mut v, "table", d.rev, [label("Good against", 170.0), figure("Win rate", 60.0), figure("Games", 50.0), label("", 24.0), label("Bad against", 170.0), figure("Win rate", 60.0), figure("Games", 50.0)], d.matchups)
+    }
+}
+
+/// The heroes the player picks from, by role.
+fn pool_part(d: Desk, mut v: ui.View<Msg>) {
+    let heroes = d.data.heroes.heroes.view_of()
+    if heroes.is_empty() {
+        words(mut v, "first", "Choosing heroes needs the hero results.", 14.0, amber())
+        job_row(mut v, d, "Download hero results", .Heroes)
+        return
+    }
+    let pool = d.pool()
+    let roles: Vec<Pickable> = []
+    for i in 0..ROLES.len() {
+        let count: u64 = 0
+        for p in d.data.pools { if p.role == ROLES[i].key() { count = p.heroes.len() } }
+        roles.push(Pickable { label: if count == 0 { ROLES[i].label() } else { "${ROLES[i].label()} ($count)" }, on: d.role == ROLES[i], act: .Choose(.MyRole, i) })
+    }
+    one_of(mut v, "roles", roles)
+    let role = std.text.ascii_lower_str(d.role.label())
+    hero_field(mut v, d, false, "Add a $role hero", d.pool_typed, .Fixed(240.0), { name => .AddPool(name.clone()) }) { move text => .Do(.TypePool(move text)) }
+    if pool.is_empty() { words(mut v, "none", "No $role heroes yet, so the comparison uses every hero played in this role.", 13.0, dim()) }
+    v.col("mine", ui.Box { w: .Fixed(600.0) }) { mut v => names_in_rows(mut v, "names", pool, 3, d) { name => .DropPool(name.clone()) } }
+    let played = if pool.is_empty() { most_played(d.data.records, d.role, heroes) } else { [] }
+    if !played.is_empty() { button(mut v, "played", "Use my most played: ${std.text.join(played.map { h => d.name(h) }, ", ")}", false, .MostPlayed) }
+}
+
+/// Reading the picks from Dota's screen.
+fn screen_part(d: Desk, mut v: ui.View<Msg>) {
+    one_of(mut v, "read", [
+        Pickable { label: "On", on: d.read_screen, act: if d.read_screen { .CloseMenu } else { .ReadScreen(true) } }
+        Pickable { label: "Off", on: !d.read_screen, act: if d.read_screen { .ReadScreen(false) } else { .CloseMenu } }
+    ])
+    if !d.read_screen { return }
+    if d.data.heroes.heroes.is_empty() { words(mut v, "first", "This needs the hero results first.", 14.0, amber()); return }
+    if d.portraits_due && !(d.busy && d.job is .Portraits) {
+        words(mut v, "due", "This needs Valve's hero portraits, a download of about 9 MB.", 14.0, amber())
+        job_button(mut v, d, "Download portraits", .Portraits)
+    }
+    job_said(mut v, d, .Portraits)
+    let saw = d.live.saw()
+    if !saw.is_empty() {
+        let style = v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_REGULAR), color: .Some(ink()) })
+        v.text_box("saw", saw, .Fill, .Hug, style)
     }
 }
 
@@ -672,7 +709,8 @@ fn picks_part(d: Desk, narrow: bool, mut v: ui.View<Msg>) {
         if d.live.open {
             let now = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(ink()) })
             let mine = if d.live.mine.is_empty() { "" } else { "You picked ${d.name(d.live.mine)}. " }
-            v.text_box("live", "$mine${if d.live.sent.is_empty() { "Dota has not sent the other picks, so add them here." } else { "Dota fills in the other picks. You can still change them." }}", .Fill, .Hug, now)
+            v.text_box("live", "$mine${if !d.live.seen.is_empty() { "Picks are read from Dota's screen. You can still change them." } else if !d.live.sent.is_empty() { "Dota fills in the other picks. You can still change them." } else if d.read_screen { "No picks seen on Dota's screen yet." } else { "Dota has not sent the other picks, so add them here." }}", .Fill, .Hug, now)
+            if !d.read_screen && d.live.sent.is_empty() { small_button(mut v, "read", "Read them from the screen", .Show(.Settings)) }
         }
     }
     for side in SIDES {
@@ -725,7 +763,10 @@ fn compare_part(d: Desk, all: bool, pool: [str], width: f32, mut v: ui.View<Msg>
     let small = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(dim()) })
     v.col("compare", ui.Box { gap: 10.0 }) { mut v =>
         v.col("top", ui.Box { gap: 4.0 }) { mut v =>
-            v.row("line", ui.Box { h: .Fixed(26.0), align: .Center }) { mut v => heading(mut v, "title", if all { "All heroes for $role" } else { "Your $role heroes" }) }
+            v.row("line", ui.Box { h: .Fixed(26.0), align: .Center, justify: .SpaceBetween }) { mut v =>
+                heading(mut v, "title", if all { "All heroes for $role" } else { "Your $role heroes" })
+                small_button(mut v, "pool", if pool.is_empty() { "Choose your heroes" } else { "Change your heroes" }, .Show(.Settings))
+            }
             v.text_box("note", "Compares these heroes with each other; it does not predict the match. From win rates, professional matchups and, after $ENOUGH_GAMES games on a hero, your own results.", .Fill, .Hug, small)
         }
         let (weak, best): (bool, Option<u64>) = (!all && d.draft.find_index({ p => p.side == .Enemy }) is .Some(_), .None)
@@ -853,6 +894,17 @@ fn setting(mut v: ui.View<Msg>, key: str, first: bool, title: str, note: str, bo
     }
 }
 
+/// Something that is shown or hidden, with its name in front.
+fn toggle(mut v: ui.View<Msg>, key: str, name: str, on: bool, move show: Act, move hide: Act) {
+    v.row(key, ui.Box { w: .Hug, gap: 12.0, align: .Center }) { mut v =>
+        v.col("name", ui.Box { w: .Fixed(110.0) }) { mut v => words(mut v, "t", name, 14.0, ink()) }
+        one_of(mut v, "shown", [
+            Pickable { label: "Shown", on, act: if on { .CloseMenu } else { show } }
+            Pickable { label: "Hidden", on: !on, act: if on { hide } else { .CloseMenu } }
+        ])
+    }
+}
+
 fn settings_page(d: Desk, mut v: ui.View<Msg>) {
     v.col("settings", ui.Box {}) { mut v =>
         setting(mut v, "dota", true, "Dota", "One file in Dota's folder makes it send updates to dota-pt.") { mut v => dota_part(d, mut v) }
@@ -862,12 +914,16 @@ fn settings_page(d: Desk, mut v: ui.View<Msg>) {
             roles.push(Pickable { label: "No fixed role", on: d.role_asked && d.usual is .None, act: .UseRole(.None) })
             one_of(mut v, "roles", roles)
         }
-        setting(mut v, "overlay", false, "Overlay", "While this window is open, the overlay shows only during a match.") { mut v =>
-            one_of(mut v, "shown", [
-                Pickable { label: "Shown", on: d.overlay, act: if d.overlay { .CloseMenu } else { .ToggleOverlay } }
-                Pickable { label: "Hidden", on: !d.overlay, act: if d.overlay { .ToggleOverlay } else { .CloseMenu } }
-            ])
+        setting(mut v, "pool", false, "Your heroes", "The heroes you pick from in each role. The comparison and the draft helper rate these.") { mut v => pool_part(d, mut v) }
+        setting(mut v, "overlay", false, "Overlays", "The match overlay has the clock, timers and goals. The draft helper shows the best of your heroes while heroes are picked.") { mut v =>
+            toggle(mut v, "match", "Match overlay", d.overlay, .ToggleOverlay, .ToggleOverlay)
+            toggle(mut v, "draft", "Draft helper", d.helper, .ShowHelper(true), .ShowHelper(false))
+            if d.moving {
+                words(mut v, "how", "Drag each panel to its place, then click Done.", 14.0, amber())
+                button(mut v, "done", "Done", true, .Move(false))
+            } else { button(mut v, "move", "Move them", false, .Move(true)) }
         }
+        setting(mut v, "screen", false, "Read the picks from the screen", "Dota does not seem to send the other players' picks. When this is on, dota-pt looks at the portraits at the top of Dota's window while heroes are picked. The picture stays on this computer. It is not known whether Valve allows this.") { mut v => screen_part(d, mut v) }
         setting(mut v, "import", false, "Past matches", "Reads your public matches from opendota.com, using your Dota friend ID. The ID is on your Dota profile.") { mut v =>
             v.row("id", ui.Box { gap: 8.0, align: .Center }) { mut v =>
                 entry(mut v, "friend", "Friend ID", d.friend_typed, .Fixed(160.0)) { move text => .Do(.TypeFriend(move text)) }

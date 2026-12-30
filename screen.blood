@@ -1,0 +1,153 @@
+/// Reads the picks from Dota's screen while heroes are being picked, when the player turned that
+/// on. `screen.c` makes the picture and `eyes.blood` recognizes the portraits in it.
+namespace dota_pt
+
+pub shareable extern service ScreenSys {
+    /// Copies the top of Dota's window into `into`, as in `Picture`. Returns its width, its height
+    /// and the height of the whole window, 16 bits each from the lowest, or 0 when Dota is not on
+    /// the screen.
+    fn copy(mut into: [u8]) -> i64 = "dota_pt_screen_copy"
+    /// Puts the left, top, width and height of Dota's window into `into`, in the units overlays are
+    /// placed with. Returns 0 when there is none.
+    fn place(mut into: [i32]) -> i32 = "dota_pt_screen_place"
+    /// Puts the left and top of the mouse into `into`, in the same units. Returns 0 when unknown.
+    fn mouse(mut into: [i32]) -> i32 = "dota_pt_screen_mouse"
+    /// Whether the player is in one of this app's own windows.
+    fn ours() -> i32 = "dota_pt_screen_ours"
+}
+
+/// Room for the widest strip: three displays next to each other.
+const STRIP_BYTES: u64 = 5760 * 110 * 4
+/// Nanoseconds between two looks.
+const LOOK_EVERY: u64 = 400_000_000
+pub const BAR_PICTURE: str = "pick-bar.png"
+
+/// One hero selection, seen from the screen.
+struct Watch {
+    eyes: Eyes
+    buffer: Vec<u8> = []
+    looked: Looked = .Hidden
+    /// The picture with the most heroes so far, to find out later why some were missed.
+    best: Option<Picture> = .None
+    most: u64 = 0
+}
+
+/// Follows every hero selection until the app closes. Between them it holds nothing.
+pub fn watch_picks(feed: std.sync.Shared<std.sync.Mutex<Feed>>, dir: str) needs { std.sys.Clock, std.sys.Fs, ScreenSys } {
+    loop {
+        let (closing, count) = watched(feed)
+        if closing { return }
+        if count is .Some(n) { watch_one(feed, dir, n) }
+        std.sys.Clock.sleep(std.time.nanos(LOOK_EVERY))
+    }
+}
+
+/// Whether the app closes, and the number of the hero selection to look at, if there is one.
+priv fn watched(feed: std.sync.Shared<std.sync.Mutex<Feed>>) -> (bool, Option<u64>) {
+    std.sync.Shared.with_mutex(feed, { f => (f.closing, if f.read_screen && f.state.draft.open { .Some(f.state.draft.count) } else { Option<u64>.None }) })
+}
+
+priv fn watch_one(feed: std.sync.Shared<std.sync.Mutex<Feed>>, dir: str, count: u64) needs { std.sys.Clock, std.sys.Fs, ScreenSys } {
+    let w = Watch { eyes: Eyes { gallery: gallery(load_portraits(std.path.join(dir, "portraits.json"))) }, buffer: [0u8 for _i in 0..STRIP_BYTES] }
+    loop {
+        let (closing, now) = watched(feed)
+        if closing || now != Option<u64>.Some(count) { break }
+        w.look()
+        let (seen, looked) = (w.eyes.sure.clone(), w.looked)
+        std.sync.Shared.with_mutex(feed, { mut f => if f.state.draft.count == count { f.state.draft.seen = seen.clone(); f.state.draft.looked = looked } })
+        std.sys.Clock.sleep(std.time.nanos(LOOK_EVERY))
+    }
+    let saved = w.save_picture(dir)
+    std.sync.Shared.with_mutex(feed, { mut f => if f.state.draft.count == count { f.state.draft.bar_saved = saved } })
+}
+
+priv fn Watch.look(mut w: Watch) needs { ScreenSys } {
+    if w.eyes.gallery.names.is_empty() { w.looked = .NoPortraits; return }
+    let shape = ScreenSys.copy(mut w.buffer)
+    if shape <= 0 { return }
+    let (wide, high, tall) = ((shape & 0xffff).to_u64(), ((shape >> 16) & 0xffff).to_u64(), (shape >> 32).to_u64())
+    w.see(Picture { w: wide, h: high, bytes: w.buffer.view_of()[0..wide * high * 4].to_vec() }, tall)
+}
+
+fn Watch.see(mut w: Watch, move picture: Picture, tall: u64) {
+    w.eyes.look(picture, tall)
+    w.looked = .Seen
+    if w.eyes.last.len() >= w.most { w.most = w.eyes.last.len(); w.best = .Some(move picture) }
+}
+
+/// Saves the picture when not all ten heroes were recognized. Returns whether it did.
+fn Watch.save_picture(w: Watch, dir: str) -> bool needs { std.sys.Fs } {
+    let .Some(p) = w.best else { return false }
+    if w.eyes.sure.len() >= 10 { return false }
+    let pixels: Vec<u8> = Vec.with_capacity<u8>(p.bytes.len())
+    for i in 0..p.w * p.h { for c in [2u64, 1, 0] { pixels.push(p.bytes[i * 4 + c]) }; pixels.push(255) }
+    let made: Option<Vec<u8>> = try image.png_encode(image.Image { w: p.w.to_u32(), h: p.h.to_u32(), pixels })
+    let .Some(png) = made else { return false }
+    let saved: Option<()> = try std.sys.Fs.write(std.path.join(dir, BAR_PICTURE), png)
+    saved is .Some(_)
+}
+
+pub fn load_portraits(path: str) -> Vec<Portrait> needs { std.sys.Fs } {
+    let text: Option<str> = try std.sys.Fs.read_text(path)
+    let .Some(json) = text else { return [] }
+    let saved: Option<Vec<Portrait>> = try std.json.decode<Vec<Portrait>>(json)
+    saved ?? []
+}
+
+/// How many portraits to ask for in one go.
+const BATCH: u64 = 32
+
+/// Downloads the portrait of every hero and keeps only its cells. A portrait that cannot be read
+/// leaves the one from before in place.
+pub fn update_portraits(dir: str) needs { std.sys.Fs, std.sys.Stdio, Web } fails { ImportFailed, std.sys.IoError } {
+    let names: Vec<str> = []
+    // The names become part of a web address and of a file name.
+    for h in load_heroes(std.path.join(dir, "heroes.json")).heroes { if is_plain(h.name) { names.push(h.name.clone()) } }
+    if names.is_empty() { fail ImportFailed { why: "the hero results have to be downloaded first" } }
+    let path = std.path.join(dir, "portraits.json")
+    let all = load_portraits(path)
+    let folder = std.path.join(dir, "portraits")
+    std.sys.Fs.make_dir_all(folder)?
+    let (from, got) = (0u64, 0u64)
+    while from < names.len() {
+        let some: Vec<str> = names.view_of()[from..std.num.min(from + BATCH, names.len())].to_vec()
+        say("  $from of ${names.len()} portraits")
+        Web.portraits(some, folder)?
+        for name in some {
+            let file = std.path.join(folder, "$name.png")
+            let data: Option<Vec<u8>> = try std.sys.Fs.read(file)
+            let .Some(png) = data else { continue }
+            let _gone: Option<()> = try std.sys.Fs.remove(file)
+            let .Some(art) = read_portrait(png) else { continue }
+            got = got + 1
+            if all.find_index({ p => p.name == name }) is .Some(i) { all[i].art = art.clone() } else { all.push(Portrait { name: name.clone(), art: art.clone() }) }
+        }
+        from = from + BATCH
+    }
+    let _gone: Option<()> = try std.sys.Fs.remove_tree(folder)
+    write_whole(path, std.json.encode(all))?
+    say(if got == names.len() { "All $got portraits are here." } else { "$got of ${names.len()} portraits are here. The other heroes are not recognized yet." })
+}
+
+priv fn is_plain(name: str) -> bool {
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-') { return false }
+    }
+    !name.is_empty()
+}
+
+/// The cells of a portrait in a PNG file, as in `Portrait.art`.
+pub fn read_portrait(png: [u8]) -> Option<str> {
+    let read: Option<image.Image> = try image.decode(png, image.Caps.default())
+    let .Some(img) = read else { return .None }
+    if img.w < 32 || img.h < 20 { return .None }
+    let bytes: Vec<u8> = Vec.with_capacity<u8>(img.pixels.len())
+    for i in 0..img.w.to_u64() * img.h.to_u64() {
+        // The corners are see-through.
+        let seen = img.pixels[i * 4 + 3].to_u32()
+        for c in [2u64, 1, 0] { bytes.push((img.pixels[i * 4 + c].to_u32() * seen / 255).to_u8()) }
+        bytes.push(0)
+    }
+    .Some(std.enc.hex_str(shrink(Picture { w: img.w.to_u64(), h: img.h.to_u64(), bytes })))
+}

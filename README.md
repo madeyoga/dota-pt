@@ -5,7 +5,8 @@ A quiet Dota 2 overlay for training habits, written in
 [issue #1](https://github.com/madeyoga/dota-pt/issues/1).
 
 So far it shows the live match clock, countdowns to the next rune and Wisdom Shrine,
-your last hits against a goal, and your own game plan for your role. It is a small
+your last hits against a goal, and your own game plan for your role. While heroes are picked,
+it shows the best of your heroes against the picks so far. It is a small
 transparent window that stays above the game, lets clicks through and never takes
 focus. An icon next to the Windows clock opens a normal window with your match history,
 reviews and settings. There is no terminal window and nothing opens in a browser.
@@ -43,7 +44,7 @@ Double-click `dota-pt.exe`. The first time, its window opens on the Settings pag
 
 1. Click **Add the file**. dota-pt finds Dota through Steam and adds its one file,
    `gamestate_integration_dota-pt.cfg`, to Dota's `gamestate_integration` folder. Files from
-   other apps there are left alone, and **Remove it from Dota** takes it out again.
+   other apps there are left alone, and **Remove the setup file** takes it out again.
 2. Choose the role you usually play.
 3. Add `-gamestateintegration` to Dota's launch options in Steam.
 4. Set Dota's display mode to borderless window.
@@ -57,12 +58,14 @@ Everything you can change is in `%APPDATA%\dota-pt`. Restart dota-pt after a cha
 
 | File | Holds |
 |---|---|
-| `config.toml` | Port, token, overlay position and usual role |
+| `config.toml` | Port, token, overlay positions, usual role and draft helper |
 | `timers.toml` | Map timings and your own reminders |
 | `plan.toml` | Your game plan, last-hit goals and the heroes you always play in one role |
 | `matches\` | What happened in each match, one file per match |
 | `pools.json`, `notes.json` | Your heroes per role and your answers in the review |
 | `heroes.json`, `patches.json` | Downloaded from OpenDota |
+| `portraits.json` | Made from Valve's hero portraits, to read the picks from the screen |
+| `pick-bar.png` | The top of the screen in the last hero selection where heroes were missed |
 
 ## Timers and your own reminders
 
@@ -112,7 +115,7 @@ Games without a match ID, such as local bot games, and custom games are not save
 
 Double-click the clock icon next to the Windows clock. Windows may keep a new icon behind
 the `^` arrow; drag it out to keep it in view. Right-click the icon to go to one page, hide
-the overlay or quit. The window and the overlay are one app, and closing the window leaves
+the match overlay or quit. The window and the overlay are one app, and closing the window leaves
 the overlay running. Starting `dota-pt.exe` again also opens the window.
 
 | Page | Shows |
@@ -120,7 +123,10 @@ the overlay running. Starting `dota-pt.exe` again also opens the window.
 | History | Last-hit trend, results per hero and role, and item times |
 | Review | What to work on after each match |
 | Heroes | Your heroes compared against the picks so far |
-| Settings | Dota's setup and what it sends, your role, imports, recording and your files |
+| Settings | Dota's setup and what it sends, your role and heroes, the overlays, reading the picks from the screen, imports, recording and your files |
+
+**Move them** on the Settings page shows where both overlays go, and you drag them to
+another place.
 
 ### Import
 
@@ -145,13 +151,14 @@ see: part of a name or its initials, such as `qop`, then Enter. Tab goes to the 
 
 Dota always tells dota-pt your own hero. Whether it sends the other picks while you play is not
 certain: other apps report that All Pick leaves them out. Picks that do arrive are filled in,
-and the Settings page says what Dota sent in the last hero selection. dota-pt never reads the
-screen or looks up other players.
+and the Settings page says what Dota sent in the last hero selection. To fill in the rest too,
+let dota-pt [read them from the screen](#read-the-picks-from-the-screen). It never looks up
+other players.
 
 The roles of the enemies are guessed together, from the lanes each hero is seen in. The one in
 your lane weighs in the reasons, so correct a role when you know better.
 
-Save a list of heroes for each role on the same page. The percentage compares your heroes with
+Save a list of heroes for each role under **Your heroes** on the Settings page. The percentage compares your heroes with
 each other, from the three things below. It does not predict the match: how strong the other
 picks are on their own is left out, because it is the same for each of your heroes.
 
@@ -159,6 +166,27 @@ picks are on their own is left out, because it is the same for each of your hero
 - Matchups from professional matches of the last year, moved toward even when there are few
   games. OpenDota has no matchups by rank or lane.
 - Your own results, once you have 20 games on a hero in that role.
+
+### Draft helper
+
+While heroes are picked, a strip below Dota's pick bar shows up to four of your heroes for your
+usual role: the best estimate first, with the enemies each one is good and weak against. After
+you pick, it shows only your own hero. It needs the hero results, which you download on the
+Settings page. You can hide it there without hiding the match overlay.
+
+### Read the picks from the screen
+
+This is off until you turn it on under Settings. While heroes are picked, dota-pt then takes a
+picture of the top of Dota's window about twice a second and compares the portraits there with
+Valve's own. It downloads those once, about 9 MB. It does not touch the game's process or
+memory, and no picture leaves your computer. It is not known whether Valve allows this, so it is
+your decision.
+
+- Dota has to be in borderless window mode, with nothing in front of the pick bar.
+- A hero is filled in once two pictures in a row agree. A portrait that differs from the usual
+  one, such as for an arcana, may not be recognized. Add that hero by hand.
+- The Settings page says how many heroes were recognized in the last hero selection. When some
+  are missing, dota-pt saves the picture as `pick-bar.png`. It can show player names.
 
 ### Review
 
@@ -189,7 +217,7 @@ The top of the Settings page says what Dota sends:
 | `Waiting for Dota` | `Rejected an update: ...` | Dota is sending, but the app refused it for the reason shown |
 | No `CS` or `GPM` | `No last hits, GPM or XPM: ...` | The rest of that line says why, such as watching a match |
 | `No match` | `Receiving updates from Dota: ...` | Connected, but no match is running |
-| `Picking heroes` | `Receiving updates from Dota: hero selection` | The timers start with the match |
+| `Picking heroes` | `Receiving updates from Dota: hero selection` | The timers start with the match. The draft helper shows here instead when it is on and has hero results |
 
 ## When it does not start
 
