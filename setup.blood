@@ -64,8 +64,10 @@ pub fn remove_setup(mut s: Settings, config: str, steam: [str]) needs { std.sys.
 /// Dota's folder from the settings, from Steam, or from the player, in that order.
 priv fn locate_dota(mut s: Settings, config: str, steam: [str]) -> Option<str> needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
     if !s.dota.is_empty() && is_dota(s.dota) { return .Some(s.dota.clone()) }
-    if find_dota(steam) is .Some(dir) { return .Some(dir) }
-    say("Dota was not found through Steam. In Steam: right-click Dota 2 > Manage > Browse local files, then copy that folder's path.")
+    let found = find_dota(steam)
+    if found.len() == 1 { return .Some(found[0].clone()) }
+    if found.is_empty() { say("Dota was not found through Steam.") } else { say("There is more than one Dota folder:\n  ${std.text.join(found, "\n  ")}\nChoose the one you play.") }
+    say("In Steam: right-click Dota 2 > Manage > Browse local files, then copy that folder's path.")
     loop {
         let answer = ask("Dota folder (Enter to skip):")?
         if answer.is_empty() { return .None }

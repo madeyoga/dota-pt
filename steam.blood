@@ -83,8 +83,11 @@ pub fn steam_folders() -> Vec<str> needs { std.sys.Env, std.sys.Process } {
     out
 }
 
-/// The `dota 2 beta` folder, looking in every Steam library.
-pub fn find_dota(steam: [str]) -> Option<str> needs { std.sys.Fs } {
+/// The `dota 2 beta` folders in every Steam library. A folder can stay behind after Dota moves to
+/// another library, so when Steam has Dota installed somewhere, only that one counts.
+pub fn find_dota(steam: [str]) -> Vec<str> needs { std.sys.Fs } {
+    let (installed, left): (Vec<str>, Vec<str>) = ([], [])
+    let seen: Vec<str> = []
     for root in steam {
         let libraries: Vec<str> = [root.clone()]
         for e in parse_vdf(read_or_empty(std.path.join(root, "steamapps/libraryfolders.vdf"))) {
@@ -92,10 +95,15 @@ pub fn find_dota(steam: [str]) -> Option<str> needs { std.sys.Fs } {
         }
         for library in libraries {
             let dir = std.path.join(library, "steamapps/common/dota 2 beta")
-            if is_dota(dir) { return .Some(std.path.normalize(dir)) }
+            // Steam writes the same folder with different slashes and letter case on Windows.
+            let key = if std.os.target() is .Windows { std.text.ascii_lower_str(dir.replace("\\", "/")) } else { dir.clone() }
+            if seen.contains(key) || !is_dota(dir) { continue }
+            seen.push(key)
+            let manifest = std.path.join(library, "steamapps/appmanifest_570.acf")
+            if std.sys.Fs.exists(manifest) ?? false { installed.push(std.path.normalize(dir)) } else { left.push(std.path.normalize(dir)) }
         }
     }
-    .None
+    if installed.is_empty() { left } else { installed }
 }
 
 /// The `dota 2 beta` folder at, above or below a folder the player gave, such as the Steam library

@@ -85,6 +85,25 @@ priv fn fake_steam(launch: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     write_whole(OTHER, "other")?
 }
 
+test "sets up the installed Dota, not a folder left in another library" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        fake_steam("-gamestateintegration")?
+        let old = "/steam/steamapps/common/dota 2 beta"
+        write_whole("$old/game/dota/cfg/gamestate_integration/x.cfg", "")?
+        let s = Settings { token: "abc" }
+
+        // Without Steam's record of where Dota is, the player chooses, once.
+        assert find_dota(["/steam", "/steam"]).len() == 2
+        std.sys.Stdio.Capture.feed_text("$DOTA\ny\n")
+        set_up_dota(mut s, CFG, ["/steam"])?
+        assert s.dota == DOTA && std.sys.Fs.exists(gsi_path(DOTA))? && !std.sys.Fs.exists(gsi_path(old))?
+
+        write_whole("/games/steamapps/appmanifest_570.acf", "")?
+        let found = find_dota(["/steam"])
+        assert found.len() == 1 && found[0] == DOTA
+    }
+}
+
 test "installs, repairs and removes only its own file" {
     provide { std.sys.MemFs, std.sys.Stdio.Capture } {
         fake_steam("-novid -gamestateintegration")?
