@@ -1,0 +1,47 @@
+/// Reads the settings file the Rust version writes, so both share one Dota setup.
+namespace dota_pt
+
+pub struct Settings {
+    port: u16
+    token: str
+    x: f32 = 24.0
+    y: f32 = 120.0
+}
+
+pub struct BadSettings { why: str }
+
+pub fn settings_path() -> str needs { std.sys.Env } fails { BadSettings } {
+    let dir = if std.os.target() is .Windows {
+        std.sys.Env.var("APPDATA")
+    } else if std.sys.Env.var("XDG_CONFIG_HOME") is .Some(d) {
+        Option<str>.Some(d)
+    } else if std.sys.Env.var("HOME") is .Some(home) {
+        Option<str>.Some(std.path.join(home, ".config"))
+    } else {
+        Option<str>.None
+    }
+    let .Some(base) = dir else { fail BadSettings { why: "no settings folder on this system" } }
+    std.path.join(std.path.join(base, "dota-pt"), "config.toml")
+}
+
+pub fn parse_settings(text: str) -> Settings fails { BadSettings } {
+    let doc = toml.parse(text) catch { e => fail BadSettings { why: "line ${e.line}: ${e.msg}" } }
+    let .Some(gsi) = doc.get("gsi") else { fail BadSettings { why: "[gsi] is missing" } }
+    let port = gsi.get_int("port") ?? 0
+    if port < 1 || port > 65535 { fail BadSettings { why: "gsi.port must be 1 to 65535" } }
+    let token = gsi.get_str("token") ?? ""
+    if token.is_empty() { fail BadSettings { why: "gsi.token must not be empty" } }
+    let s = Settings { port: port.to_u16(), token }
+    if doc.get("overlay") is .Some(o) {
+        if number(o, "x") is .Some(x) { s.x = x }
+        if number(o, "y") is .Some(y) { s.y = y }
+    }
+    s
+}
+
+/// TOML keeps `24` and `24.0` apart; both are fine for a position.
+priv fn number(table: toml.Value, key: str) -> Option<f32> {
+    if table.get_float(key) is .Some(f) { return .Some(f.to_f32()) }
+    if table.get_int(key) is .Some(i) { return .Some(i.to_f32()) }
+    .None
+}

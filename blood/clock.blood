@@ -1,0 +1,60 @@
+/// Match state built from Dota's Game State Integration (GSI) updates. No UI code.
+namespace dota_pt
+
+/// Dota sends a heartbeat every 2 seconds even when nothing changes, so a longer silence means
+/// the game closed or lost its connection.
+const STALE_AFTER_NS: u64 = 6_000_000_000
+
+/// The parts of an update the app reads. Unknown keys are skipped.
+@derive(std.Json)
+pub struct Update {
+    auth: Option<Update.Auth> = .None
+    /// Missing while the player is in the menus.
+    map: Option<Update.Map> = .None
+}
+
+@derive(std.Json)
+pub struct Update.Auth { token: str = "" }
+
+@derive(std.Json)
+pub struct Update.Map {
+    /// In-game clock in seconds. Negative before the horn.
+    clock_time: i64 = 0
+    paused: bool = false
+    game_state: str = ""
+}
+
+@derive(Copy, Eq, Show)
+pub struct MatchClock { seconds: i64, paused: bool }
+
+/// The clock as the game shows it, such as `-1:30` or `10:05`.
+pub fn MatchClock.text(c: MatchClock) -> str {
+    let sign = if c.seconds < 0 { "-" } else { "" }
+    let total = if c.seconds < 0 { -c.seconds } else { c.seconds }
+    let secs = total % 60
+    let pad = if secs < 10 { "0" } else { "" }
+    "$sign${total / 60}:$pad$secs"
+}
+
+/// What is known about the match right now.
+@derive(Copy)
+pub struct MatchState {
+    clock: Option<MatchClock> = .None
+    updated_ns: u64 = 0
+}
+
+pub fn MatchState.update(mut s: MatchState, u: Update, now_ns: u64) {
+    s.updated_ns = now_ns
+    s.clock = .None
+    if u.map is .Some(m) {
+        // The clock also ticks during the draft, where it is not the match time.
+        if m.game_state == "DOTA_GAMERULES_STATE_PRE_GAME" || m.game_state == "DOTA_GAMERULES_STATE_GAME_IN_PROGRESS" {
+            s.clock = .Some(MatchClock { seconds: m.clock_time, paused: m.paused })
+        }
+    }
+}
+
+/// The match clock, or `.None` outside a match or when updates have stopped.
+pub fn MatchState.current(s: MatchState, now_ns: u64) -> Option<MatchClock> {
+    if now_ns > s.updated_ns + STALE_AFTER_NS { .None } else { s.clock }
+}

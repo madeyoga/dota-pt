@@ -1,0 +1,96 @@
+/// The overlay window: small, transparent, above the game, lets every click through and never
+/// takes focus.
+namespace dota_pt
+
+@derive(Copy, Eq)
+enum Msg { Refresh }
+
+@derive(Copy)
+struct Hud {
+    clock: Option<MatchClock> = .None
+    x: f32
+    y: f32
+}
+
+fn declare_window(h: Hud, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
+    sh.window_with(ui.app.MAIN, "dota-pt", ui.app.WindowSpec {
+        kind: .OverlayHud {
+            size: ui.Size.new(112.0, 44.0)
+            origin: .Some(ui.app.Point.new(h.x, h.y))
+            ignores_mouse: true
+        }
+    })
+    sh.every("refresh", std.time.millis(100), .Refresh)
+}
+
+fn draw(h: Hud, mut v: ui.View<Msg>) {
+    let live = h.clock is .Some(c) && !c.paused
+    let color = if live { ui.Color.from_rgb(0xffffff, 1.0) } else { ui.Color.from_rgb(0x9aa4b2, 1.0) }
+    let text = match h.clock {
+        .Some(c) => c.text()
+        .None => "--:--"
+    }
+    let panel = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x0b0f14, 0.69)), radius: 8.0 })
+    let label = v.style(ui.Style { font: ui.Font.sized(24.0, ui.FACE_REGULAR), color: .Some(color) })
+    v.row("panel", ui.Box { h: .Fill, align: .Center, justify: .Center, style: panel }) { mut v =>
+        v.text("clock", text, label)
+    }
+}
+
+fn run(settings: Settings) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks, ui.WindowHost } fails { std.sys.IoError } {
+    let state = std.sync.Shared.new_mutex<MatchState>(MatchState {})
+    defer std.sync.Shared.release_mutex(move state)
+    let stop = std.sync.Atomic.new(false)
+    scope {
+        let server = fork {
+            try {
+                provide { Gsi(state.share(), settings.token.clone()) } {
+                    http.serve_with(settings.port, http.ServeOptions { tick_ms: .Some(100), drain_ms: 100 }) { _ms =>
+                        if stop.load(.Acquire) { http.TickAction.Stop } else { http.TickAction.Continue }
+                    }?
+                }
+            } catch {
+                std.sys.IoError { path, kind } => fail std.sys.io(kind, path)
+                // Only possible with two routes, and there is one.
+                _ => fail std.sys.io(.Invalid, "GSI route")
+            }
+        }
+        let hud = Hud { x: settings.x, y: settings.y }
+        let r = ui.app.Runner.open<ui.app.Main, Msg>()
+        // The server only finishes early when it could not start; its failure is reported below.
+        while !server.is_finished() && r.next(
+            mut hud,
+            declare_window,
+            { _id, h, mut v => draw(h, mut v) },
+            { mut h, move _msg, mut _cmds =>
+                let now = std.sys.Clock.now()
+                h.clock = std.sync.Shared.with_mutex(state, { s => s.current(now) })
+            },
+        ) {}
+        r.close()
+        stop.store(true, .Release)
+        match server.join() {
+            .Ok(_) => {}
+            .Err(e) => fail e
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost } {
+        try {
+            let path = settings_path()?
+            let settings = parse_settings(std.sys.Fs.read_text(path)?)?
+            std.sys.Stdio.eprintln("Listening for Dota on 127.0.0.1:${settings.port}")
+            run(settings)?
+            0
+        } catch {
+            std.Malformed { .. } => { std.sys.Stdio.eprintln("the settings file is not valid UTF-8"); 1 }
+            BadSettings { why } => { std.sys.Stdio.eprintln("bad settings: $why"); 1 }
+            std.sys.IoError { path, kind } => {
+                std.sys.Stdio.eprintln("$kind $path (run the Rust version once to create the settings)")
+                1
+            }
+        }
+    }
+}

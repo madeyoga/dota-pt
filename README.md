@@ -31,5 +31,6 @@ GSI file.
 
 - `crates/core`: settings, GSI listener and match state. No UI code.
 - `crates/overlay`: the GPUI window and the `dota-pt` program.
+- `blood/`: the same overlay in the Blood language, to compare the two.
 
 Test with `cargo test --workspace`.

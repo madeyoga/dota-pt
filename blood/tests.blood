@@ -1,0 +1,47 @@
+namespace dota_pt
+
+priv const PLAYING: str = "DOTA_GAMERULES_STATE_GAME_IN_PROGRESS"
+
+priv fn update(state: str, seconds: i64, paused: bool) -> Update {
+    Update { map: .Some(Update.Map { clock_time: seconds, paused, game_state: state.clone() }) }
+}
+
+test "follows the match clock" {
+    let s = MatchState {}
+    assert s.current(0) is .None
+    s.update(update("DOTA_GAMERULES_STATE_PRE_GAME", -90, false), 1)
+    let .Some(before) = s.current(1) else { fail std.NotFound {} }
+    assert before.text() == "-1:30"
+    s.update(update(PLAYING, 605, true), 2)
+    let .Some(paused) = s.current(2) else { fail std.NotFound {} }
+    assert paused == MatchClock { seconds: 605, paused: true }
+    assert paused.text() == "10:05"
+}
+
+test "has no clock outside a match or once updates stop" {
+    let s = MatchState {}
+    s.update(update(PLAYING, 60, false), 1)
+    assert s.current(1) is .Some
+    assert s.current(30_000_000_000) is .None
+    s.update(update("DOTA_GAMERULES_STATE_HERO_SELECTION", 60, false), 1)
+    assert s.current(1) is .None
+    s.update(Update {}, 1)
+    assert s.current(1) is .None
+}
+
+test "reads an update and skips the parts it does not know" {
+    let u = std.json.decode<Update>(r#"{"provider":{"appid":570},"map":{"matchid":"1","clock_time":-5,"paused":false,"game_state":"X"},"previously":{"map":{"clock_time":1}},"auth":{"token":"t"}}"#)?
+    let .Some(m) = u.map else { fail std.NotFound {} }
+    assert m.clock_time == -5
+}
+
+test "reads the settings the Rust version writes, edited or not" {
+    let s = parse_settings("[gsi]\nport = 47474\ntoken = \"abc\"\n\n[overlay]\nx = 30\ny = 12.5\n")?
+    assert s.port == 47474 && s.token == "abc"
+    assert s.x == 30.0 && s.y == 12.5
+}
+
+test "refuses settings without a token" {
+    let refused = try { let _ = parse_settings("[gsi]\nport = 1\ntoken = \"\"\n")?; false } catch { BadSettings { .. } => true }
+    assert refused
+}

@@ -1,0 +1,20 @@
+/// Receives GSI updates over HTTP.
+namespace dota_pt
+
+/// Answers Dota's updates, ignoring any that lack the token.
+pub layer Gsi(move state: std.sync.Shared<std.sync.Mutex<MatchState>>, move token: str): http.App needs { std.sys.Clock } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Post, "/", 0)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(res) { return res }
+        let body = std.bytes.to_str(req.body_bytes()) ?? ""
+        let update = std.json.decode<Update>(body) catch { std.json.Bad { .. } => return http.Response.empty(400) }
+        let sent = if update.auth is .Some(a) { a.token.clone() } else { "" }
+        if sent != token { return http.Response.empty(401) }
+        let now = std.sys.Clock.now()
+        std.sync.Shared.with_mutex(state, { mut s => s.update(update, now) })
+        http.Response.empty(200)
+    }
+}
