@@ -14,6 +14,8 @@ pub struct Settings {
     role: Option<Role> = .None
     /// Whether the player was asked for a role, so that skipping the question sticks.
     role_asked: bool = false
+    /// Dota friend ID for importing matches. Zero until the player gives it.
+    friend_id: i64 = 0
 }
 
 pub struct BadSettings { why: str }
@@ -53,6 +55,7 @@ pub fn parse_settings(text: str) -> Settings fails { BadSettings } {
         s.role = parse_role(role)
         if s.role is .None && !role.is_empty() { fail BadSettings { why: "\"$role\" is not a role" } }
     }
+    if doc.get("opendota") is .Some(o) { s.friend_id = o.get_int("friend_id") ?? 0 }
     if doc.get("dota") is .Some(d) { s.dota = d.get_str("path") ?? "" }
     s
 }
@@ -75,6 +78,7 @@ pub fn save_settings(path: str, s: Settings) needs { std.sys.Fs } fails { std.sy
     let role = if s.role is .Some(r) { r.key() } else { "" }
     let text = if s.role_asked { "role = \"$role\"\n\n" } else { "" }
     text.push("[gsi]\nport = ${s.port}\ntoken = \"${s.token}\"\n\n[overlay]\nx = ${s.x}\ny = ${s.y}\n")
+    if s.friend_id > 0 { text.push("\n[opendota]\nfriend_id = ${s.friend_id}\n") }
     if !s.dota.is_empty() { text.push("\n[dota]\npath = ${toml.format_toml_string(s.dota)}\n") }
     write_whole(path, text)?
 }
@@ -104,6 +108,7 @@ pub fn gsi_file(s: Settings) -> str {
         "map"      "1"
         "player"   "1"
         "hero"     "1"
+        "items"    "1"
     }
 }
 "#.replace("PORT", "${s.port}").replace("TOKEN", s.token)

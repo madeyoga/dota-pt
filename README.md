@@ -58,7 +58,8 @@ Everything you can change is in `%APPDATA%\dota-pt`. Restart dota-pt after a cha
 | `config.toml` | Port, token, overlay position and usual role |
 | `timers.toml` | Map timings and your own reminders |
 | `plan.toml` | Your game plan, last-hit goals and the heroes you always play in one role |
-| `matches\` | Last hits per minute, one file per match |
+| `matches\` | What happened in each match, one file per match |
+| `history.html` | The match history page, rebuilt by `--history` and `--import` |
 
 ## Timers and your own reminders
 
@@ -89,6 +90,33 @@ Change it with `.\dota-pt.exe --role carry`, or list a hero under `[heroes]` in
   5 saved matches in a role they become your own recent average plus 5%.
 
 Games without a match ID, such as local bot games, and custom games are not saved.
+
+## Match history
+
+```powershell
+.\dota-pt.exe --history
+```
+
+This opens a page in your browser with your last-hit trend, results per hero and role,
+and item times. You can filter it by role, hero, patch and number of matches. The page
+is a file on your computer and sends nothing anywhere.
+
+dota-pt saves each match while it runs. To add older ones:
+
+```powershell
+.\dota-pt.exe --import
+```
+
+This asks for your Dota friend ID the first time and reads your public matches from
+[OpenDota](https://www.opendota.com). It needs **Expose Public Match Data** turned on in
+Dota's options. Each run lists your last 100 matches and reads up to 30 of them in
+detail, so run it again to add more.
+
+- Last hits, items, role and lane are known only for matches whose replay OpenDota has read.
+- OpenDota knows the lane, not the role. dota-pt guesses that the player with the most
+  last hits in a lane is the core. To correct it, change `role` in the match's file.
+- A lane counts as won or lost when one side had over 10% more gold in it at 10:00.
+- Imported matches count toward your last-hit goals too.
 
 ## When there is no clock
 

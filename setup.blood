@@ -106,13 +106,13 @@ priv fn try_port(port: u16) -> Option<std.os.Fd> needs { std.sys.Net } {
 
 fn say(line: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(line) }
 
-priv fn ask_yes(question: str) -> bool needs { std.sys.Stdio } fails { std.sys.IoError } {
+fn ask_yes(question: str) -> bool needs { std.sys.Stdio } fails { std.sys.IoError } {
     let answer = std.text.ascii_lower_str(ask("$question [y/n]")?)
     answer == "y" || answer == "yes"
 }
 
 /// One trimmed line from the player. Empty when there is no terminal to answer from.
-priv fn ask(question: str) -> str needs { std.sys.Stdio } fails { std.sys.IoError } {
+fn ask(question: str) -> str needs { std.sys.Stdio } fails { std.sys.IoError } {
     std.sys.Stdio.write_err_bytes("$question ")?
     let line = std.bytes.Bytes.new()
     // One byte at a time, so that input after the line is left for the next question.

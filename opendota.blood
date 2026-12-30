@@ -1,0 +1,185 @@
+/// Imports the player's past matches from OpenDota. Runs only when the player asks for it.
+namespace dota_pt
+
+const API: str = "https://api.opendota.com/api"
+/// How many past matches to list, and how many of them to read in detail in one run. OpenDota
+/// allows 60 requests a minute without a key.
+const LISTED: u64 = 100
+const DETAILED: u64 = 30
+
+@derive(std.Json)
+pub struct ListedMatch {
+    match_id: i64
+    player_slot: i64 = 0
+    radiant_win: Option<bool> = .None
+    hero_id: i64 = 0
+    start_time: i64 = 0
+    deaths: Option<i64> = .None
+    /// Only known when OpenDota has read the replay.
+    lane_role: Option<i64> = .None
+}
+
+@derive(std.Json)
+pub struct HeroName { id: i64, name: str }
+
+@derive(std.Json)
+pub struct Patch { name: str, date: str }
+
+@derive(std.Json)
+pub struct Detail { players: Vec<Detail.Player> = [] }
+
+@derive(std.Json)
+pub struct Detail.Player {
+    player_slot: i64 = 0
+    /// Where on the map: 1 bottom, 2 middle, 3 top.
+    lane: Option<i64> = .None
+    /// 1 safe lane, 2 mid, 3 offlane, 4 jungle.
+    lane_role: Option<i64> = .None
+    is_roaming: Option<bool> = .None
+    lh_t: Option<Vec<i64>> = .None
+    gold_t: Option<Vec<i64>> = .None
+    purchase_log: Option<Vec<Detail.Purchase>> = .None
+}
+
+@derive(std.Json)
+pub struct Detail.Purchase { time: i64, key: str }
+
+pub struct ImportFailed { why: str }
+
+priv fn at_ten(values: Option<Vec<i64>>) -> i64 {
+    if values is .Some(v) && v.len() > 10 { v[10] } else { 0 }
+}
+
+priv fn same_team(a: Detail.Player, b: Detail.Player) -> bool { (a.player_slot < 128) == (b.player_slot < 128) }
+
+/// The role a player seems to have had. OpenDota only knows the lane, so the player with the most
+/// last hits at 10:00 in it counts as the core.
+pub fn guess_role(d: Detail, slot: i64) -> Option<Role> {
+    let .Some(i) = d.players.find_index { p => p.player_slot == slot } else { return .None }
+    let me = d.players[i].clone()
+    if me.is_roaming is .Some(true) { return .Some(.SoftSupport) }
+    let core = true
+    for p in d.players {
+        if p.player_slot != slot && same_team(p, me) && p.lane == me.lane && at_ten(p.lh_t) > at_ten(me.lh_t) { core = false }
+    }
+    match me.lane_role {
+        .Some(1) => .Some(if core { .Carry } else { .HardSupport })
+        .Some(2) => .Some(if core { .Mid } else { .SoftSupport })
+        .Some(3) => .Some(if core { .Offlane } else { .SoftSupport })
+        _ => .None
+    }
+}
+
+/// Compares the gold both sides had at 10:00 in the player's lane. Within 10% counts as even.
+pub fn lane_result(d: Detail, slot: i64) -> str {
+    let .Some(i) = d.players.find_index { p => p.player_slot == slot } else { return "" }
+    let me = d.players[i].clone()
+    let (ours, theirs) = (0i64, 0i64)
+    for p in d.players {
+        if p.lane is .None || p.lane != me.lane { continue }
+        if same_team(p, me) { ours = ours + at_ten(p.gold_t) } else { theirs = theirs + at_ten(p.gold_t) }
+    }
+    if ours == 0 || theirs == 0 { return "" }
+    if ours * 10 > theirs * 11 { "won" } else if ours * 11 < theirs * 10 { "lost" } else { "even" }
+}
+
+/// Adds what the match list knows, keeping anything dota-pt saved itself.
+pub fn MatchRecord.fill_listed(mut r: MatchRecord, m: ListedMatch, hero: str) {
+    if r.hero.is_empty() { r.hero = hero.clone() }
+    if r.start == 0 { r.start = m.start_time }
+    if m.radiant_win is .Some(radiant) { r.won = .Some(radiant == (m.player_slot < 128)) }
+    if m.deaths is .Some { r.deaths = m.deaths }
+}
+
+/// Adds what the replay knows. Last hits and items from a replay are complete, so they replace
+/// saved ones, but a role the player set stays.
+pub fn MatchRecord.fill_detail(mut r: MatchRecord, d: Detail, slot: i64) {
+    let .Some(i) = d.players.find_index { p => p.player_slot == slot } else { return }
+    if r.role.is_empty() && guess_role(d, slot) is .Some(role) { r.role = role.key() }
+    r.lane = lane_result(d, slot)
+    if d.players[i].lh_t is .Some(counts) {
+        r.marks = []
+        for minute in 1..counts.len() { r.marks.push(Mark { minute: minute.to_i64(), last_hits: counts[minute] }) }
+    }
+    if d.players[i].purchase_log is .Some(log) {
+        r.items = []
+        for p in log {
+            let known = r.items.find_index { i => i.name == p.key }
+            if known is .Some || p.key.starts_with("recipe_") { continue }
+            r.items.push(ItemTime { name: p.key.clone(), at: .Some(p.time) })
+        }
+    }
+    r.imported = true
+}
+
+/// Reads a page with the `curl` that comes with Windows 10 and 11.
+priv fn fetch(path: str) -> str needs { std.sys.Env, std.sys.Process } fails { ImportFailed } {
+    let program = if std.os.target() is .Windows { "${std.sys.Env.var("SystemRoot") ?? "C:\\Windows"}\\System32\\curl.exe" } else { "curl" }
+    let cmd = std.sys.command(program)
+    for a in ["--silent", "--show-error", "--fail", "--proto", "=https", "--max-time", "60", "$API/$path"] { std.sys.arg(mut cmd, a) }
+    let done = std.sys.Process.run(cmd) catch {
+        std.sys.Nonzero { output } => fail ImportFailed { why: "OpenDota did not answer: ${output.stderr.trim()}" }
+        std.sys.IoError { kind, .. } => fail ImportFailed { why: "could not start $program: $kind" }
+    }
+    done.stdout.clone()
+}
+
+priv fn unreadable(what: str) -> ImportFailed { ImportFailed { why: "OpenDota's $what could not be read" } }
+
+/// Brings the player's matches into `dir`. Can be run again to add more.
+pub fn import_matches(friend_id: i64, dir: str, patches: str) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { ImportFailed, std.sys.IoError } {
+    say("Reading your last $LISTED matches from OpenDota...")
+    let hero_text = fetch("heroes")?
+    let heroes = std.json.decode<Vec<HeroName>>(hero_text) catch { std.json.Bad { .. } => fail unreadable("hero list") }
+    let patch_text = fetch("constants/patch")?
+    let patch_list = std.json.decode<Vec<Patch>>(patch_text) catch { std.json.Bad { .. } => fail unreadable("patch list") }
+    let fields = "hero_id&project=start_time&project=deaths&project=lane_role"
+    let list_text = fetch("players/$friend_id/matches?limit=$LISTED&project=$fields")?
+    let listed = std.json.decode<Vec<ListedMatch>>(list_text) catch {
+        std.json.Bad { .. } => fail unreadable("match list")
+    }
+    if listed.is_empty() {
+        fail ImportFailed { why: "OpenDota has no matches for friend ID $friend_id. In Dota, turn on Settings > Options > Advanced > Expose Public Match Data. New matches show up after that" }
+    }
+    write_whole(patches, std.json.encode(patch_list))?
+    let (detailed, waiting) = (0u64, 0u64)
+    for m in listed {
+        let r = open_record(dir, MatchRecord { id: "${m.match_id}" })
+        let named = heroes.find_index { h => h.id == m.hero_id }
+        let hero = if named is .Some(i) { heroes[i].name.replace("npc_dota_hero_", "") } else { "" }
+        r.fill_listed(m, hero)
+        if m.lane_role is .Some && !r.imported {
+            if detailed < DETAILED {
+                detailed = detailed + 1
+                say("  Match $detailed: ${m.match_id}")
+                std.sys.Clock.sleep(std.time.millis(1100))
+                let detail_text = fetch("matches/${m.match_id}")?
+                let detail = std.json.decode<Detail>(detail_text) catch { std.json.Bad { .. } => fail unreadable("match ${m.match_id}") }
+                r.fill_detail(detail, m.player_slot)
+            } else {
+                waiting = waiting + 1
+            }
+        }
+        save_record(dir, r)?
+    }
+    say("Imported ${listed.len()} matches, $detailed of them with last hits per minute and items.")
+    if waiting > 0 { say("$waiting more have details. Run this again to add them.") }
+}
+
+/// The player's friend ID, asking for it the first time.
+pub fn ask_friend_id(mut s: Settings, config: str, steam: [str]) -> bool needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    if s.friend_id > 0 { return true }
+    say("This reads your public matches from opendota.com, using your Dota friend ID.")
+    let accounts = dota_accounts(steam)
+    if accounts.len() == 1 && ask_yes("Use friend ID ${accounts[0]}, found in Steam?")? {
+        s.friend_id = accounts[0]
+    }
+    while s.friend_id == 0 {
+        let answer = ask("Your friend ID, from your Dota profile (Enter to stop):")?
+        if answer.is_empty() { return false }
+        let id = std.num.parse_i64(answer) catch { std.Malformed { .. } | std.Overflow { .. } => 0 }
+        if id > 0 { s.friend_id = id } else { say("A friend ID is a number.") }
+    }
+    save_settings(config, s)?
+    true
+}

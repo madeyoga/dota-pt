@@ -279,17 +279,40 @@ test "refuses a plan it cannot follow" {
 priv fn cs_update(id: str, seconds: i64, last_hits: i64) -> Update {
     let u = update(PLAYING, seconds, false)
     u.map = .Some(Update.Map { clock_time: seconds, game_state: PLAYING, matchid: id.clone() })
-    u.player = .Some(Update.Player { last_hits: .Some(last_hits) })
+    u.player = .Some(Update.Player { last_hits: .Some(last_hits), deaths: .Some(2), team_name: "dire" })
     u
 }
 
-test "marks last hits just after each minute of a real match" {
-    assert mark_of(cs_update("81", 300, 30)) == Option<Mark>.Some(Mark { minute: 5, last_hits: 30 })
-    assert mark_of(cs_update("81", 304, 30)) is .Some
-    assert mark_of(cs_update("81", 305, 30)) is .None
-    assert mark_of(cs_update("81", 3, 0)) is .None
-    for id in ["0", "", "../x"] { assert mark_of(cs_update(id, 300, 30)) is .None }
-    assert mark_of(update(PLAYING, 300, false)) is .None
+test "saves only real matches" {
+    assert worth_saving(cs_update("81", 300, 30))
+    for id in ["0", "", "../x"] { assert !worth_saving(cs_update(id, 300, 30)) }
+    assert !worth_saving(update(PLAYING, 300, false))
+}
+
+test "records last hits just after each minute" {
+    let r = MatchRecord {}
+    assert !r.observe(cs_update("81", 3, 0), .None)
+    assert r.observe(cs_update("81", 300, 30), .Some(299))
+    assert !r.observe(cs_update("81", 301, 31), .Some(300))
+    assert !r.observe(cs_update("81", 365, 33), .Some(364))
+    assert r.marks == [Mark { minute: 5, last_hits: 30 }]
+}
+
+test "records when an item was first carried, and the result" {
+    let r = MatchRecord {}
+    let u = cs_update("81", 130, 9)
+    u.items = .Some(Update.Items { slot0: .Some(Update.Slot { name: "item_bottle" }), slot1: .Some(Update.Slot { name: "empty" }) })
+    assert r.observe(u, .Some(129)) && !r.observe(u, .Some(130))
+    // Joined again later: the item was bought at an unknown time.
+    let v = cs_update("81", 910, 80)
+    v.items = .Some(Update.Items { slot3: .Some(Update.Slot { name: "item_blink" }) })
+    assert r.observe(v, .Some(130))
+    assert r.items == [ItemTime { name: "bottle", at: .Some(130) }, ItemTime { name: "blink", at: .None }]
+    assert r.won is .None
+    let end = cs_update("81", 2000, 200)
+    end.map = .Some(Update.Map { clock_time: 2000, game_state: "DOTA_GAMERULES_STATE_POST_GAME", matchid: "81", win_team: "dire" })
+    assert r.observe(end, .Some(1999)) && !r.observe(end, .Some(2000))
+    assert r.won == Option<bool>.Some(true) && r.deaths == Option<i64>.Some(2)
 }
 
 test "keeps a match across a restart and skips damaged files" {
@@ -344,4 +367,52 @@ test "reads the hero and last hits, also when watching a match" {
     assert s.hero == "ember_spirit" && s.last_hits == Option<i64>.Some(7)
     s.update(std.json.decode<Update>(r#"{"player":{"team2":{"player0":{"last_hits":7}}},"hero":{"team2":{"player0":{"id":1}}}}"#)?, 2)
     assert s.hero == "" && s.last_hits is .None
+}
+
+/// A mid (slot 130) and a hard support (slot 1), with their lanes.
+priv const DETAIL: str = r#"{"players":[
+{"player_slot":0,"lane":1,"lane_role":1,"lh_t":[0,1,2,3,4,5,6,7,8,9,60],"gold_t":[0,1,2,3,4,5,6,7,8,9,4000]},
+{"player_slot":1,"lane":1,"lane_role":1,"is_roaming":false,"lh_t":[0,0,0,0,0,0,0,0,0,0,5],"gold_t":[0,1,2,3,4,5,6,7,8,9,1500],"purchase_log":null},
+{"player_slot":2,"lane":2,"lane_role":2,"lh_t":[0,0,0,0,0,0,0,0,0,0,50],"gold_t":[0,1,2,3,4,5,6,7,8,9,3000]},
+{"player_slot":129,"lane":1,"lane_role":3,"lh_t":[0,0,0,0,0,0,0,0,0,0,40],"gold_t":[0,1,2,3,4,5,6,7,8,9,5400]},
+{"player_slot":130,"lane":2,"lane_role":2,"lh_t":[0,4,9,0,0,0,0,0,0,0,55],"gold_t":[0,1,2,3,4,5,6,7,8,9,4000],"purchase_log":[{"time":-89,"key":"tango"},{"time":70,"key":"bottle"},{"time":90,"key":"recipe_x"},{"time":95,"key":"tango"}]}
+]}"#
+
+test "works out the role and lane of an imported match" {
+    let d = std.json.decode<Detail>(DETAIL)?
+    let roles: Vec<str> = []
+    for slot in [0i64, 1, 2, 129, 130] { roles.push(if guess_role(d, slot) is .Some(r) { r.key() } else { "none" }) }
+    assert std.text.join(roles, " ") == "carry hard-support mid offlane mid"
+    assert guess_role(d, 4) is .None
+    assert lane_result(d, 130) == "won" && lane_result(d, 2) == "lost" && lane_result(d, 0) == "even" && lane_result(d, 4) == ""
+}
+
+test "an import completes a saved match and keeps its role" {
+    let r = MatchRecord { id: "81", role: "carry", marks: [Mark { minute: 2, last_hits: 8 }] }
+    r.fill_listed(std.json.decode<ListedMatch>(r#"{"match_id":81,"player_slot":130,"radiant_win":false,"hero_id":106,"start_time":1700,"deaths":4,"lane_role":2,"version":null}"#)?, "ember_spirit")
+    assert r.won == Option<bool>.Some(true) && r.hero == "ember_spirit" && r.start == 1700
+    r.fill_detail(std.json.decode<Detail>(DETAIL)?, 130)
+    assert r.role == "carry" && r.lane == "won" && r.imported
+    assert r.marks.len() == 10 && r.marks[1] == Mark { minute: 2, last_hits: 9 }
+    assert r.items == [ItemTime { name: "tango", at: .Some(-89) }, ItemTime { name: "bottle", at: .Some(70) }]
+}
+
+test "asks before using a friend ID" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        fake_steam("")?
+        let s = Settings { token: "abc" }
+        std.sys.Stdio.Capture.feed_text("n\n\n")
+        assert !ask_friend_id(mut s, CFG, ["/steam"])?
+        std.sys.Stdio.Capture.feed_text("y\n")
+        assert ask_friend_id(mut s, CFG, ["/steam"])?
+        assert parse_settings(std.sys.Fs.read_text(CFG)?)?.friend_id == 42
+    }
+}
+
+test "the page cannot be broken by its data" {
+    provide { std.sys.MemFs } {
+        write_history("/h.html", HistoryData { records: [MatchRecord { id: "1", hero: "</script><b>" }], patches: load_patches("/none"), mine: [], role: "" })?
+        let page = std.sys.Fs.read_text("/h.html")?
+        assert page.contains("\\u003c/script>\\u003cb>") && !page.contains("</script><b>") && !page.contains("DATA_GOES_HERE")
+    }
 }

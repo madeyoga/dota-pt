@@ -8,6 +8,8 @@ pub struct Feed {
     reported: str = ""
     /// The match being saved.
     record: MatchRecord = MatchRecord {}
+    /// The clock at its last update.
+    last_clock: Option<i64> = .None
 }
 
 /// Where to save matches, and what decides their role.
@@ -36,27 +38,33 @@ pub layer Gsi(move feed: std.sync.Shared<std.sync.Mutex<Feed>>, move token: str,
         let now = std.sys.Clock.now()
         std.sync.Shared.with_mutex(feed, { mut f => f.state.update(update, now) })
         let game_state = if update.map is .Some(m) { m.game_state.clone() } else { "in the menus" }
-        save_mark(feed, saver, update)
+        save_match(feed, saver, update)
         report(feed, "Receiving updates from Dota: $game_state")
         http.Response.empty(200)
     }
 }
 
-/// Saves the last hits when a new minute has started. Updates arrive one at a time.
-priv fn save_mark(feed: std.sync.Shared<std.sync.Mutex<Feed>>, saver: Saver, u: Update) needs { std.sys.Fs, std.sys.Stdio } {
-    let .Some(mark) = mark_of(u) else { return }
+/// Adds an update to the match file when it shows something new. Updates arrive one at a time.
+priv fn save_match(feed: std.sync.Shared<std.sync.Mutex<Feed>>, saver: Saver, u: Update) needs { std.sys.Fs, std.sys.Stdio } {
+    if !worth_saving(u) { return }
     let .Some(m) = u.map else { return }
-    let record = std.sync.Shared.with_mutex(feed, { f => f.record.clone() })
+    let (record, last_clock) = std.sync.Shared.with_mutex(feed, { f => (f.record.clone(), f.last_clock) })
     if record.id != m.matchid {
         let hero = u.hero_name()
         let role = saver.plan.role_for(hero, saver.usual)
-        let fresh = MatchRecord { id: m.matchid.clone(), hero, role: if role is .Some(r) { r.key() } else { "" } }
+        let start = if u.provider is .Some(p) && p.timestamp > 0 { p.timestamp - m.clock_time } else { 0 }
+        let fresh = MatchRecord { id: m.matchid.clone(), hero, role: if role is .Some(r) { r.key() } else { "" }, start }
         record = open_record(saver.dir, move fresh)
+        last_clock = .None
     }
-    if !record.add(mark) { return }
-    let saved = try { save_record(saver.dir, record)?; true } catch { std.sys.IoError { .. } => false }
-    if !saved { std.sys.Stdio.eprintln("Could not save this match in ${saver.dir}") }
-    std.sync.Shared.with_mutex(feed, { mut f => f.record = record.clone() })
+    if record.observe(u, last_clock) {
+        let saved = try { save_record(saver.dir, record)?; true } catch { std.sys.IoError { .. } => false }
+        if !saved { std.sys.Stdio.eprintln("Could not save this match in ${saver.dir}") }
+    }
+    std.sync.Shared.with_mutex(feed, { mut f =>
+        f.record = record.clone()
+        f.last_clock = .Some(m.clock_time)
+    })
 }
 
 /// Prints `line` unless it was the last one: updates arrive many times a second.

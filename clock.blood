@@ -13,6 +13,42 @@ pub struct Update {
     map: Option<Update.Map> = .None
     player: Option<Update.Player> = .None
     hero: Option<Update.Hero> = .None
+    items: Option<Update.Items> = .None
+    provider: Option<Update.Provider> = .None
+}
+
+@derive(std.Json, Copy)
+pub struct Update.Provider {
+    /// Seconds since 1970.
+    timestamp: i64 = 0
+}
+
+/// The nine inventory and backpack slots.
+@derive(std.Json)
+pub struct Update.Items {
+    slot0: Option<Update.Slot> = .None
+    slot1: Option<Update.Slot> = .None
+    slot2: Option<Update.Slot> = .None
+    slot3: Option<Update.Slot> = .None
+    slot4: Option<Update.Slot> = .None
+    slot5: Option<Update.Slot> = .None
+    slot6: Option<Update.Slot> = .None
+    slot7: Option<Update.Slot> = .None
+    slot8: Option<Update.Slot> = .None
+}
+
+/// Holds a name such as `item_bottle`, or `empty`.
+@derive(std.Json)
+pub struct Update.Slot { name: str = "" }
+
+/// The items carried now, without Dota's prefix.
+pub fn Update.item_names(u: Update) -> Vec<str> {
+    let out: Vec<str> = []
+    let .Some(i) = u.items else { return out }
+    for slot in [i.slot0.clone(), i.slot1.clone(), i.slot2.clone(), i.slot3.clone(), i.slot4.clone(), i.slot5.clone(), i.slot6.clone(), i.slot7.clone(), i.slot8.clone()] {
+        if slot is .Some(s) && s.name.starts_with("item_") { out.push(s.name.replace("item_", "")) }
+    }
+    out
 }
 
 @derive(std.Json)
@@ -26,12 +62,16 @@ pub struct Update.Map {
     game_state: str = ""
     matchid: str = ""
     customgamename: str = ""
+    /// `radiant` or `dire` once the match has ended.
+    win_team: str = ""
 }
 
-@derive(std.Json, Copy)
+@derive(std.Json)
 pub struct Update.Player {
     /// Missing when watching a match, where this section lists every player instead.
     last_hits: Option<i64> = .None
+    deaths: Option<i64> = .None
+    team_name: str = ""
 }
 
 @derive(std.Json)

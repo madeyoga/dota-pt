@@ -117,6 +117,23 @@ pub fn is_dota(dir: str) -> bool needs { std.sys.Fs } {
     std.sys.Fs.exists(std.path.join(dir, "game/dota/cfg")) ?? false
 }
 
+/// Friend IDs of the Steam accounts on this computer that have Dota.
+pub fn dota_accounts(steam: [str]) -> Vec<i64> needs { std.sys.Fs } {
+    let out: Vec<i64> = []
+    for root in steam {
+        let users = std.path.join(root, "userdata")
+        let accounts = std.sys.Fs.list(users) catch { std.sys.IoError { .. } => continue }
+        for account in accounts {
+            let id = std.num.parse_i64(account.name) catch { std.Malformed { .. } | std.Overflow { .. } => continue }
+            let file = std.path.join(std.path.join(users, account.name), "config/localconfig.vdf")
+            for e in parse_vdf(read_or_empty(file)) {
+                if e.path.contains("/steam/apps/570/") && id > 0 && !out.contains(id) { out.push(id) }
+            }
+        }
+    }
+    out
+}
+
 @derive(Copy, Eq, Show)
 pub enum LaunchOption {
     Set

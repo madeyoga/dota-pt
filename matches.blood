@@ -1,38 +1,77 @@
-/// Saves last hits per minute, one file per match, and turns them into goals.
+/// Saves what happened in each match, one file per match, and turns last hits into goals.
 namespace dota_pt
 
 @derive(std.Json, Copy, Eq, Show)
 pub struct Mark { minute: i64, last_hits: i64 }
+
+/// When an item was first carried. `at` is missing when dota-pt was not watching at the time.
+@derive(std.Json, Eq, Show)
+pub struct ItemTime { name: str, at: Option<i64> = .None }
 
 @derive(std.Json)
 pub struct MatchRecord {
     id: str = ""
     hero: str = ""
     role: str = ""
+    /// Seconds since 1970, or zero when not known.
+    start: i64 = 0
+    won: Option<bool> = .None
+    deaths: Option<i64> = .None
+    /// `won`, `even`, `lost`, or empty when not known. Only comes from an import.
+    lane: str = ""
     marks: Vec<Mark> = []
+    items: Vec<ItemTime> = []
+    /// Whether an import already added everything OpenDota knows.
+    imported: bool = false
 }
 
 /// A mark counts only this close after its minute, so that a reconnect does not record a late one.
 const MARK_WINDOW: i64 = 5
+/// A longer jump in the clock means updates were missed, so new items have no known time.
+const GAP: i64 = 10
 /// How many recent matches a personal goal looks at, and how many of them it needs.
 const RECENT: u64 = 10
 const ENOUGH: i64 = 5
 
-/// The mark an update gives, if it falls just after a full minute of a match worth saving. Games
-/// without a match ID (such as local bot games) and custom games would distort the average.
-pub fn mark_of(u: Update) -> Option<Mark> {
-    let .Some(m) = u.map else { return .None }
-    let .Some(p) = u.player else { return .None }
-    let .Some(last_hits) = p.last_hits else { return .None }
-    if !is_match_id(m.matchid) || !m.customgamename.is_empty() { return .None }
-    if m.game_state != "DOTA_GAMERULES_STATE_GAME_IN_PROGRESS" || m.clock_time < 60 || m.clock_time % 60 >= MARK_WINDOW { return .None }
-    .Some(Mark { minute: m.clock_time / 60, last_hits })
+/// Whether an update belongs to a match worth saving. Games without a match ID (such as local bot
+/// games) and custom games would distort the average.
+pub fn worth_saving(u: Update) -> bool {
+    let .Some(m) = u.map else { return false }
+    let .Some(p) = u.player else { return false }
+    let running = m.game_state == "DOTA_GAMERULES_STATE_GAME_IN_PROGRESS" || m.game_state == "DOTA_GAMERULES_STATE_POST_GAME"
+    running && p.last_hits is .Some && is_match_id(m.matchid) && m.customgamename.is_empty()
 }
 
 /// The ID becomes a file name, so it may only hold digits.
 priv fn is_match_id(id: str) -> bool {
     for i in 0..id.len() { if id.byte(i) < '0' || id.byte(i) > '9' { return false } }
     !id.is_empty() && id != "0"
+}
+
+/// Adds what an update shows, returning whether the file should be written again. `last_clock` is
+/// the clock at the previous update of this match, if there was one.
+pub fn MatchRecord.observe(mut r: MatchRecord, u: Update, last_clock: Option<i64>) -> bool {
+    let .Some(m) = u.map else { return false }
+    let .Some(p) = u.player else { return false }
+    let changed = false
+    r.deaths = p.deaths
+    let ended = m.game_state == "DOTA_GAMERULES_STATE_POST_GAME"
+    if ended && r.won is .None && (m.win_team == "radiant" || m.win_team == "dire") && !p.team_name.is_empty() {
+        r.won = .Some(m.win_team == p.team_name)
+        changed = true
+    }
+    if !ended && m.clock_time >= 60 && m.clock_time % 60 < MARK_WINDOW && p.last_hits is .Some(last_hits) {
+        if r.add(Mark { minute: m.clock_time / 60, last_hits }) { changed = true }
+    }
+    let watched = if last_clock is .Some(c) { m.clock_time - c <= GAP } else { m.clock_time <= GAP }
+    for name in u.item_names() {
+        let known = false
+        for i in r.items { if i.name == name { known = true } }
+        if known { continue }
+        r.items.push(ItemTime { name: name.clone(), at: if watched { .Some(m.clock_time) } else { .None } })
+        changed = true
+    }
+    changed
 }
 
 /// Adds a mark, returning whether it was new.
