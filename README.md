@@ -159,6 +159,7 @@ finding problems. The file holds your Steam name and ID, so look at it before sh
 |---|---|---|
 | `no data` | nothing after `Listening for Dota` | Dota is not sending. Recheck the three steps above |
 | `no data` | `Rejected an update: ...` | Dota is sending, but the app refused it for the reason shown |
+| No `CS` or `GPM/XPM` | `No last hits, GPM or XPM: ...` | The rest of that line says why, such as watching a match |
 | `--:--` | `Receiving updates from Dota: ...` | Connected, but no match is running |
 
 ## Notes

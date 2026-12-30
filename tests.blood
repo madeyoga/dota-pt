@@ -516,3 +516,12 @@ test "reads hero results by rank and lane" {
     let d = HeroData { fetched: 100, heroes }
     assert d.is_fresh(200) && !d.is_fresh(100 + 15 * 86400)
 }
+
+test "says why last hits are missing" {
+    assert missing_stats(r#"{"map":{},"player":{"last_hits":0,"gpm":0,"xpm":0}}"#) == ""
+    assert missing_stats(r#"{"player":{}}"#) == "" && missing_stats("oops") == ""
+    assert missing_stats(r#"{"map":{},"player":{"team2":{"player0":{"last_hits":3}}}}"#).contains("watching")
+    let fields = missing_stats(r#"{"map":{},"player":{"steamid":"123","name":"me"}}"#)
+    assert fields.contains("steamid, name") && !fields.contains("123")
+    assert missing_stats(r#"{"provider":{},"map":{}}"#).contains("provider, map. If you have not restarted Dota")
+}

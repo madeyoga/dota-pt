@@ -45,7 +45,7 @@ pub layer Gsi(move feed: std.sync.Shared<std.sync.Mutex<Feed>>, move token: str,
         let game_state = if update.map is .Some(m) { m.game_state.clone() } else { "in the menus" }
         if !saver.recording.is_empty() { record_raw(feed, saver.recording, body.replace(token, "hidden"), now) }
         save_match(feed, saver, update, body)
-        report(feed, "Receiving updates from Dota: $game_state")
+        report(feed, "Receiving updates from Dota: $game_state${missing_stats(body)}")
         http.Response.empty(200)
     }
 }
@@ -91,6 +91,33 @@ priv fn record_raw(feed: std.sync.Shared<std.sync.Mutex<Feed>>, path: str, line:
     if !due { return }
     let saved = try { append_line(path, line)?; true } catch { std.sys.IoError { .. } => false }
     if !saved { report(feed, "Could not save the recording") }
+}
+
+/// Why an update cannot fill the last hits, GPM and XPM lines, for the terminal. Empty when it can,
+/// or in the menus. Lists field names only, never what they hold.
+pub fn missing_stats(body: str) -> str {
+    let why: Option<str> = try {
+        let doc = std.json.Cursor.new(std.bytes.of_str(body).view_of())
+        if doc.opt_field("map")? is .None { return "" }
+        if doc.opt_field("player")? is .Some(player) {
+            if player.opt_field("last_hits")? is .Some(_) && player.opt_field("gpm")? is .Some(_) && player.opt_field("xpm")? is .Some(_) { return "" }
+            if player.opt_field("team2")? is .Some(_) || player.opt_field("team3")? is .Some(_) {
+                "\n  No last hits, GPM or XPM: you are watching this match, not playing it."
+            } else {
+                "\n  No last hits, GPM or XPM: Dota sent only these player fields: ${names(player)?}"
+            }
+        } else {
+            "\n  No last hits, GPM or XPM: Dota sent only these sections: ${names(doc)?}. If you have not restarted Dota since its file was updated, close it completely and start it again."
+        }
+    }
+    why ?? ""
+}
+
+priv fn names(object: std.json.Cursor) -> str fails { std.json.Bad } {
+    let found: Vec<str> = []
+    let rest = object
+    while rest.next_field()? is .Some(f) { found.push(f.key_str()?) }
+    if found.is_empty() { "none" } else { std.text.join(found, ", ") }
 }
 
 /// Prints `line` unless it was the last one: updates arrive many times a second.
