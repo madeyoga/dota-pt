@@ -18,11 +18,13 @@ pub enum Act {
     Show(Page)
     Toggle(Menu)
     Choose(Menu, u64)
+    /// Also gives up a hero name that was being typed.
     CloseMenu
     Mistake(i64, bool)
     Thought(i64, str)
-    AddTo(Side)
-    TypeHero(str)
+    /// Opens the review at this position.
+    Review(u64)
+    TypeHero(Side, str)
     AddHero(str)
     DropPick(str)
     ClearPicks
@@ -81,19 +83,25 @@ pub struct Desk {
     picked: Vec<u64> = []
     /// Last hits at `minute` and a description, oldest first.
     points: Vec<(i64, str)> = []
+    /// The last hits to aim for at `minute` in the next match, when one role is shown.
+    goal: Option<i64> = .None
     by_hero: Vec<Vec<str>> = []
+    /// How many rows of `by_hero` have enough games to say something.
+    enough_games: u64 = 0
     by_match: Vec<Vec<str>> = []
 
     /// The review shown, as a position in `data.reviews`.
     review: u64 = 0
     lines: Vec<str> = []
     choices: Vec<Vec<str>> = []
+    enough_choices: u64 = 0
     /// When a note was last typed in and is not saved yet.
     typed_at: Option<u64> = .None
 
     role: Role = .Mid
     rank: u64 = 0
     all_heroes: bool = false
+    /// The side whose field was typed in last.
     side: Side = .Enemy
     draft: Vec<Pick> = []
     hero_typed: str = ""
@@ -180,7 +188,9 @@ pub fn Desk.build(mut d: Desk) {
         .History => d.build_history()
         .Review => {
             d.lines = patterns(d.data.records, d.data.reviews, d.data.hidden)
-            d.choices = choice_rows(d.data.records, d.data.reviews)
+            let (rows, enough) = choice_rows(d.data.records, d.data.reviews)
+            d.choices = move rows
+            d.enough_choices = enough
         }
         .Heroes => {
             let pool = if d.all_heroes { Vec.new<str>() } else { d.pool() }
@@ -206,7 +216,10 @@ priv fn Desk.build_history(mut d: Desk) {
     d.hero_names = move names
     d.patch_names = move patches
     d.picked = pick_matches(d.data.records, d.filter, d.data.mine, d.data.patches)
-    d.by_hero = hero_rows(d.data.records, d.picked, heroes)
+    let (rows, enough) = hero_rows(d.data.records, d.picked, heroes)
+    d.by_hero = move rows
+    d.enough_games = enough
+    d.goal = if parse_role(d.filter.role) is .Some(r) { goal_at(d.data.plan, d.data.records, r, d.filter.hero, d.minute * 60) } else { .None }
     d.by_match = match_rows(d.data.records, d.picked, heroes, d.days)
     let points: Vec<(i64, str)> = []
     for i in d.picked {
@@ -367,11 +380,11 @@ pub fn Desk.act(mut d: Desk, a: Act, now: u64) -> Wish needs { std.sys.Fs } {
         .Show(page) => { d.save_notes(); d.page = page; d.menu = .None; if page is .Settings { wish = .CheckSetup } }
         .Toggle(menu) => { d.menu = if d.menu == Option<Menu>.Some(menu) { .None } else { .Some(menu) }; light = true }
         .Choose(menu, at) => { d.menu = .None; d.choose(menu, at) }
-        .CloseMenu => { d.menu = .None; light = true }
+        .CloseMenu => { d.menu = .None; d.hero_typed = ""; d.pool_typed = ""; light = true }
         .Mistake(at, mistake) => { d.edit_note(at, .None, .Some(mistake)); d.typed_at = .Some(now); d.save_notes(); light = true }
         .Thought(at, text) => { d.edit_note(at, .Some(text.clone()), .None); d.typed_at = .Some(now); light = true }
-        .AddTo(side) => { d.side = side; light = true }
-        .TypeHero(text) => { d.hero_typed = text.clone(); light = true }
+        .Review(at) => { d.page = .Review; d.menu = .None; d.review = at }
+        .TypeHero(side, text) => { d.side = side; d.hero_typed = text.clone(); light = true }
         .AddHero(name) => d.add_pick(name)
         .DropPick(name) => {
             let rest: Vec<Pick> = []

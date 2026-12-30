@@ -2,6 +2,7 @@
 namespace dota_pt
 
 pub struct PageData {
+    plan: Plan = Plan { heroes: [], phases: [], goals: [], items: [] }
     records: Vec<MatchRecord> = []
     patches: Vec<Patch> = []
     mine: Vec<str> = []
@@ -27,7 +28,7 @@ pub fn page_data(dir: str) -> PageData needs { std.sys.Fs } fails { BadSettings,
         if records[i].facts is .None && records[i].falls.is_empty() { continue }
         reviews.push(review(plan, records.view_of()[i + 1..records.len()], records[i], hidden))
     }
-    PageData { records, patches: load_patches(std.path.join(dir, "patches.json")), mine, heroes: load_heroes(std.path.join(dir, "heroes.json")), pools, reviews, notes, hidden }
+    PageData { plan, records, patches: load_patches(std.path.join(dir, "patches.json")), mine, heroes: load_heroes(std.path.join(dir, "heroes.json")), pools, reviews, notes, hidden }
 }
 
 /// The patches from the last import, or the ones known when this was written.

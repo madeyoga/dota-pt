@@ -476,12 +476,19 @@ test "the review shows its numbers and picks three things" {
     assert out.rest == ["Black King Bar at 30:00, your average 25:00", "1 possibly avoidable death"]
     assert out.moments.len() == 1 && out.moments[0].at == 1300 && out.moments[0].facts[0] == "Killed by Lina"
     assert out.options == ["Gank or fight + Farm"]
+    assert out.checks == [Check { minute: 10, last_hits: 40, goal: 50 }]
+    assert out.runes.len() == 5 && out.runes[0] == Chance { at: 360, taken: true } && !out.runes[1].taken
     // A second gap in last hits does not take another spot.
     r.marks = [Mark { minute: 5, last_hits: 0 }, Mark { minute: 10, last_hits: 40 }, Mark { minute: 16, last_hits: 80 }]
     assert review(p, older, r, []).work == ["0 last hits at 5:00, goal 25", "Bottle at 3:00, goal 2:00", "1 of 5 power runes from 6:00 to 14:00"]
     // The mid plan says nothing about a carry match.
     r.role = "carry"
     assert review(p, older, r, []).options.is_empty()
+}
+
+test "names items and killers the way players do" {
+    assert item_label("lesser_crit") == "Crystalys" && item_label("boots_of_bearing") == "Boots of Bearing" && item_label("black_king_bar") == "Black King Bar"
+    assert killer_label("zuus") == "Zeus" && killer_label("npc_dota_goodguys_tower1_mid") == "a tower" && killer_label("npc_dota_neutral_mud_golem") == "Mud Golem"
 }
 
 test "hides a kind of moment the player disagrees with" {
@@ -558,8 +565,8 @@ test "compares heroes with the picks so far" {
     let zeus = Pick { name: "zuus", side: .Enemy, role: .Mid }
     let against = compare([], .Mid, 0, [zeus], heroes, [])
     assert names_of(against) == ["lina", "axe", "zuus"] && against[2].taken && !against[0].taken
-    assert against[0].good == ["Does well against Zeus, your lane: 65% of 400 games"] && against[0].bad.is_empty()
-    assert against[1].matchups < 0.0 && against[1].bad == ["Struggles against Zeus, your lane: 40% of 100 games"]
+    assert against[0].good == ["Against Zeus, your lane: 65% of 400 games"] && against[0].bad.is_empty()
+    assert against[1].matchups < 0.0 && against[1].bad == ["Against Zeus, your lane: 40% of 100 games"]
     // Two teammates without a tanky hero: Axe is one.
     let team = [Pick { name: "zuus", side: .Teammate, role: .Mid }, Pick { name: "lina", side: .Teammate, role: .Mid }]
     assert compare(["axe"], .Mid, 0, team, heroes, [])[0].good == ["Gives the team a tanky hero, which it lacks"]
@@ -601,7 +608,7 @@ test "filters matches and sums them up by hero" {
     assert pick_matches(records, Filter { role: "mid", limit: 2 }, ["axe"], patches) == [0, 2] && pick_matches(records, Filter { mine: true }, ["axe"], patches) == [1]
     assert pick_matches(records, Filter { patch: "7.41" }, ["axe"], patches) == [0, 1] && pick_matches(records, Filter { patch: "7.40", hero: "lina" }, ["axe"], patches) == [2]
     // Numbers that are not known are left out of the averages.
-    assert hero_rows(records, [0, 1, 2, 3], []) == [["Lina", "Mid", "3", "50%", "60", "5.5", "1 / 0 / 0", "Not enough data"], ["Axe", "Offlane", "1", "–", "–", "–", "–", "Not enough data"]]
+    assert hero_rows(records, [0, 1, 2, 3], []) == ([["Lina", "Mid", "3", "50%", "60", "5.5", "1 / 0 / 0"], ["Axe", "Offlane", "1", "–", "–", "–", "–"]], 0)
     assert day_text(start, 0) == "2 Mar 2026" && day_text(start, 14 * 3600) == "3 Mar 2026" && day_text(0, 0) == "Unknown date"
     assert grouped(1234567) == "1,234,567" && grouped(-999) == "-999" && grouped(1000) == "1,000"
 }
@@ -642,7 +649,7 @@ test "keeps the heroes of each role and at most five enemies" {
         for name in ["zuus", "axe", "h4", "h5", "h6", "h7"] { let _x = d.act(.AddHero(name.clone()), 0) }
         assert d.draft.len() == 5
         // A hero that is added again changes sides.
-        let _y = d.act(.AddTo(.Banned), 0)
+        let _y = d.act(.TypeHero(.Banned, "ze"), 0)
         let _z = d.act(.AddHero("zuus"), 0)
         assert d.draft.len() == 5 && d.draft[4].side == Side.Banned
     }

@@ -20,10 +20,16 @@ pub struct Facts { damage: Damage, runes: Vec<RuneTaken>, after_runes: Vec<After
 @derive(std.Json)
 pub struct Note { id: str, at: i64, text: str = "", mistake: Option<bool> = .None }
 
-@derive(std.Json)
 pub struct Moment { at: i64, kind: str, facts: Vec<str> }
 
-@derive(std.Json)
+/// Last hits at a minute and the goal for it.
+@derive(Copy, Eq, Show)
+pub struct Check { minute: i64, last_hits: i64, goal: i64 }
+
+/// A rune or shrine of the role, and whether the player took it.
+@derive(Copy, Eq, Show)
+pub struct Chance { at: i64, taken: bool }
+
 pub struct Review {
     id: str
     /// At most three things to work on, each about something else, the largest gap first.
@@ -32,6 +38,8 @@ pub struct Review {
     rest: Vec<str>
     moments: Vec<Moment>
     options: Vec<str>
+    checks: Vec<Check>
+    runes: Vec<Chance>
 }
 
 @derive(Copy, Eq)
@@ -56,13 +64,29 @@ priv fn is_power(key: i64) -> bool { (key >= 0 && key <= 4) || key == 6 || key =
 /// Parts, consumables and wards: when they were bought says little.
 pub const SMALL_ITEMS: str = "aegis belt_of_strength blade_of_alacrity blades_of_attack blight_stone blitz_knuckles blood_grenade boots boots_of_elves branches broadsword buckler chainmail cheese circlet clarity claymore cloak cornucopia courier crown demon_edge diadem dust eagle enchanted_mango energy_booster faerie_fire flask fluffy_hat flying_courier gauntlets gem ghost gloves headdress helm_of_iron_will hyperstone infused_raindrop javelin lifesteal magic_stick mantle mithril_hammer mystic_staff ogre_axe orb_of_frost orb_of_venom pers platemail point_booster quarterstaff quelling_blade reaver refresher_shard relic ring_of_basilius ring_of_health ring_of_protection ring_of_regen robe royale_with_cheese shadow_amulet shawl slippers smoke_of_deceit sobi_mask splintmail staff_of_wizardry stout_shield talisman_of_evasion tango tango_single tiara_of_selemene tome_of_knowledge tpscroll ultimate_orb vitality_booster void_stone voodoo_mask ward_dispenser ward_observer ward_sentry wind_lace wizard_hat"
 
+/// Items whose name in Dota's files is not the one players know.
+const ITEM_NAMES: str = "aghanims_shard=Aghanim's Shard,ultimate_scepter=Aghanim's Scepter,ultimate_scepter_2=Aghanim's Blessing,ancient_janggo=Drum of Endurance,armlet=Armlet of Mordiggian,assault=Assault Cuirass,basher=Skull Basher,berserkers_sabatons=Berserker's Sabatons,bfury=Battle Fury,blink=Blink Dagger,cyclone=Eul's Scepter,greater_crit=Daedalus,lesser_crit=Crystalys,heart=Heart of Tarrasque,hydras_breath=Hydra's Breath,invis_sword=Shadow Blade,manta=Manta Style,rapier=Divine Rapier,refresher=Refresher Orb,sheepstick=Scythe of Vyse,shivas_guard=Shiva's Guard,skadi=Eye of Skadi,sphere=Linken's Sphere,travel_boots=Boots of Travel,travel_boots_2=Boots of Travel 2,vladmir=Vladmir's Offering"
+
+/// Who or what killed the player. Heroes come by their short name, the rest as Dota calls them.
+fn killer_label(name: str) -> str {
+    if name.contains("fountain") { return "the fountain" }
+    if name.contains("tower") { return "a tower" }
+    if name.contains("npc_dota_creep") { return "a lane creep" }
+    hero_label(name.replace("npc_dota_neutral_", "").replace("npc_dota_", ""), [])
+}
+
 fn is_small(item: str) -> bool { " $SMALL_ITEMS ".contains(" $item ") }
 
 /// `black_king_bar` as `Black King Bar`.
 pub fn item_label(item: str) -> str {
+    for entry in ITEM_NAMES.split(",") {
+        let pair = std.text.split_once(entry, "=") catch { std.NotFound { .. } => continue }
+        if pair.before == item { return pair.after.clone() }
+    }
     let words: Vec<str> = []
     for word in item.split("_") {
         if word.is_empty() { continue }
+        if words.len() > 0 && (word == "of" || word == "and" || word == "the") { words.push(word.clone()); continue }
         words.push("${std.text.ascii_upper_str(word[0..1].clone())}${word[1..word.len()].clone()}")
     }
     std.text.join(words, " ")
@@ -71,13 +95,14 @@ pub fn item_label(item: str) -> str {
 /// Reviews `r`. `older` are the matches before it, newest first, so a goal never includes the
 /// match it judges.
 pub fn review(p: Plan, older: [MatchRecord], r: MatchRecord, hidden: [str]) -> Review {
-    let out = Review { id: r.id.clone(), work: [], rest: [], moments: moments(r, hidden), options: [] }
+    let out = Review { id: r.id.clone(), work: [], rest: [], moments: moments(r, hidden), options: [], checks: [], runes: [] }
     let found: Vec<Finding> = []
     let role = parse_role(r.role)
     if role is .Some(known) {
-        last_hit_findings(p, older, r, known, mut found)
+        last_hit_findings(p, older, r, known, mut out.checks, mut found)
         item_findings(p, older, r, known, mut found)
-        rune_findings(r, known, mut found)
+        out.runes = rune_chances(r, known)
+        rune_findings(out.runes, known, mut found)
     }
     if out.moments.len() > 0 {
         let n = out.moments.len()
@@ -99,10 +124,11 @@ pub fn review(p: Plan, older: [MatchRecord], r: MatchRecord, hidden: [str]) -> R
     out
 }
 
-priv fn last_hit_findings(p: Plan, older: [MatchRecord], r: MatchRecord, role: Role, mut found: Vec<Finding>) {
+priv fn last_hit_findings(p: Plan, older: [MatchRecord], r: MatchRecord, role: Role, mut checks: Vec<Check>, mut found: Vec<Finding>) {
     for m in r.marks {
         if m.minute % 5 != 0 || m.minute > 20 { continue }
         let .Some(goal) = goal_at(p, older, role, r.hero, m.minute * 60) else { continue }
+        checks.push(Check { minute: m.minute, last_hits: m.last_hits, goal })
         if m.last_hits >= goal { continue }
         found.push(Finding {
             topic: .LastHits
@@ -138,27 +164,37 @@ priv fn item_findings(p: Plan, older: [MatchRecord], r: MatchRecord, role: Role,
     }
 }
 
-/// Mid fights over the power runes and the supports over the shrine, so only they are checked.
-priv fn rune_findings(r: MatchRecord, role: Role, mut found: Vec<Finding>) {
-    let .Some(f) = r.facts else { return }
+/// The runes and shrines that count for the role and that came at least one interval before the end.
+/// Mid fights over the power runes and the supports over the shrine, so only they have any.
+priv fn rune_chances(r: MatchRecord, role: Role) -> Vec<Chance> {
+    let out: Vec<Chance> = []
+    let .Some(f) = r.facts else { return out }
     let end = if r.marks.is_empty() { 0 } else { r.marks[r.marks.len() - 1].minute * 60 }
-    let (first, every, last, what) = match role {
-        .Mid => (FIRST_RUNE, RUNE_EVERY, 840i64, "power runes")
-        .SoftSupport | .HardSupport => (420i64, 420i64, 1260i64, "Wisdom Shrines")
-        _ => return
+    let (first, every, last) = match role {
+        .Mid => (FIRST_RUNE, RUNE_EVERY, 840i64)
+        .SoftSupport | .HardSupport => (420i64, 420i64, 1260i64)
+        _ => return out
     }
-    let (chances, taken) = (0i64, 0i64)
     let at = first
     while at <= last && at + every <= end {
-        chances = chances + 1
         let got = f.runes.find_index { t => t.at >= at && t.at < at + every && (if role == .Mid { is_power(t.key) } else { t.key == SHRINE }) }
-        if got is .Some(_) { taken = taken + 1 }
+        out.push(Chance { at, taken: got is .Some(_) })
         at = at + every
     }
+    out
+}
+
+/// What the role's runes are called.
+pub fn rune_name(role: Role) -> str { if role == .Mid { "Power runes" } else { "Wisdom Shrines" } }
+
+priv fn rune_findings(runes: [Chance], role: Role, mut found: Vec<Finding>) {
+    let chances = runes.len().to_i64()
+    let taken: i64 = 0
+    for c in runes { if c.taken { taken = taken + 1 } }
     if chances == 0 || taken * 2 >= chances { return }
-    let until = first + (chances - 1) * every
     let gap = (chances - taken).to_f64() / chances.to_f64() * 0.5
-    found.push(Finding { topic: .Runes, text: "$taken of $chances $what from ${time_text(first)} to ${time_text(until)}", gap })
+    let what = if role == .Mid { "power runes" } else { "Wisdom Shrines" }
+    found.push(Finding { topic: .Runes, text: "$taken of $chances $what from ${time_text(runes[0].at)} to ${time_text(runes[runes.len() - 1].at)}", gap })
 }
 
 /// What `a` shows the player did. More than one can hold.
@@ -200,7 +236,7 @@ priv fn moments(r: MatchRecord, hidden: [str]) -> Vec<Moment> {
 
 priv fn Death.describe(d: Death) -> Vec<str> {
     let out: Vec<str> = []
-    if !d.killer.is_empty() { out.push("Killed by ${item_label(d.killer)}") }
+    if !d.killer.is_empty() { out.push("Killed by ${killer_label(d.killer)}") }
     if d.allies is .Some(near) { out.push(if near == 0 { "No teammate within ${NEAR.to_i64()} units" } else { "$near teammates within ${NEAR.to_i64()} units" }) }
     if d.past_river is .Some(far) { out.push(if far >= 0 { "$far units past the river" } else { "${-far} units on your side of the river" }) }
     if d.seen is .Some(seen) { out.push(if seen { "Your team could see the spot" } else { "Your team had no vision there" }) }

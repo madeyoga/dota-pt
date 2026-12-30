@@ -99,8 +99,8 @@ fn percent(part: f64) -> str { "${std.f64.round(part * 100.0).to_i64()}%" }
 /// Below this many games, a win rate says little.
 const ENOUGH_GAMES: i64 = 20
 
-/// One line per hero and role, the most played first.
-pub fn hero_rows(records: [MatchRecord], picked: [u64], heroes: [Hero]) -> Vec<Vec<str>> {
+/// One line per hero and role, the most played first, and how many of them have enough games.
+pub fn hero_rows(records: [MatchRecord], picked: [u64], heroes: [Hero]) -> (Vec<Vec<str>>, u64) {
     let groups: Vec<Vec<u64>> = []
     for i in picked {
         let at = groups.find_index { g => records[g[0]].hero == records[i].hero && records[g[0]].role == records[i].role }
@@ -108,6 +108,7 @@ pub fn hero_rows(records: [MatchRecord], picked: [u64], heroes: [Hero]) -> Vec<V
     }
     groups.sort_by { a, b => b.len().cmp(a.len()) }
     let out: Vec<Vec<str>> = []
+    let enough: u64 = 0
     for g in groups {
         let (won, decided, cs, cs_n, deaths, deaths_n) = (0i64, 0i64, 0i64, 0i64, 0i64, 0i64)
         let (ahead, even, behind) = (0i64, 0i64, 0i64)
@@ -119,16 +120,15 @@ pub fn hero_rows(records: [MatchRecord], picked: [u64], heroes: [Hero]) -> Vec<V
             if records[i].lane == "even" { even = even + 1 }
             if records[i].lane == "lost" { behind = behind + 1 }
         }
-        let games = g.len().to_i64()
+        if g.len().to_i64() >= ENOUGH_GAMES { enough = enough + 1 }
         out.push([
-            hero_label(records[g[0]].hero, heroes), role_text(records[g[0]].role), "$games"
+            hero_label(records[g[0]].hero, heroes), role_text(records[g[0]].role), "${g.len()}"
             if decided == 0 { "–" } else { percent(won.to_f64() / decided.to_f64()) }
             average(cs, cs_n, 0), average(deaths, deaths_n, 1)
             if ahead + even + behind == 0 { "–" } else { "$ahead / $even / $behind" }
-            if games < ENOUGH_GAMES { "Not enough data" } else { "" }
         ])
     }
-    out
+    (out, enough)
 }
 
 /// One line per match. `days` holds the date of every record.
@@ -279,7 +279,7 @@ fn judge(h: Hero, role: Role, rank: u64, draft: [Pick], heroes: [Hero], records:
         out.matchups = out.matchups + s.edge.shift
         if std.f64.abs(s.edge.shift) <= WORTH_SAYING { continue }
         let well = s.edge.shift > 0.0
-        let line = "${if well { "Does well" } else { "Struggles" }} against ${heroes[s.at].label}${if s.lane { ", your lane" } else { "" }}: ${percent(s.edge.wins.to_f64() / s.edge.games.to_f64())} of ${s.edge.games} games"
+        let line = "Against ${heroes[s.at].label}${if s.lane { ", your lane" } else { "" }}: ${percent(s.edge.wins.to_f64() / s.edge.games.to_f64())} of ${s.edge.games} games"
         if well { out.good.push(line) } else { out.bad.push(line) }
     }
     if allies.len() >= 2 {
@@ -394,8 +394,9 @@ pub fn patterns(records: [MatchRecord], reviews: [Review], hidden: [str]) -> Vec
     out
 }
 
-/// What followed each choice after a power rune, on average, the most common choice first.
-pub fn choice_rows(records: [MatchRecord], reviews: [Review]) -> Vec<Vec<str>> {
+/// What followed each choice after a power rune, on average, the most common choice first, and how
+/// many of them were made often enough.
+pub fn choice_rows(records: [MatchRecord], reviews: [Review]) -> (Vec<Vec<str>>, u64) {
     let groups: Vec<(str, i64, i64, i64, i64)> = []
     for review in reviews {
         let .Some(at) = records.find_index { r => r.id == review.id } else { continue }
@@ -412,6 +413,10 @@ pub fn choice_rows(records: [MatchRecord], reviews: [Review]) -> Vec<Vec<str>> {
     }
     groups.sort_by { a, b => b.1.cmp(a.1) }
     let out: Vec<Vec<str>> = []
-    for g in groups { out.push([g.0.clone(), "${g.1}", grouped(rounded(g.2, g.1)), grouped(rounded(g.3, g.1)), average(g.4, g.1, 1), if g.1 < ENOUGH_GAMES { "Not enough data" } else { "" }]) }
-    out
+    let enough: u64 = 0
+    for g in groups {
+        if g.1 >= ENOUGH_GAMES { enough = enough + 1 }
+        out.push([g.0.clone(), "${g.1}", grouped(rounded(g.2, g.1)), grouped(rounded(g.3, g.1)), average(g.4, g.1, 1)])
+    }
+    (out, enough)
 }

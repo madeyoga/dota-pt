@@ -42,11 +42,15 @@ const LINE: f32 = 22.0
 const PAD: f32 = 6.0
 /// The clock and the space around it.
 const TOP: f32 = 44.0
+/// The line between the timers and the numbers of the match, with the space around it.
+const SPLIT: f32 = 9.0
+/// Room for GPM and XPM next to each other.
+const LEAST_WIDTH: f32 = 190.0
 
 /// Room for the longest and most lines that can ever be shown, so the window never resizes.
 fn fit(mut h: Hud) {
     let (longest, most) = h.timers.extent()
-    h.width = std.num.max(140.0f32, longest.to_f32() * 9.0 + 76.0)
+    h.width = std.num.max(LEAST_WIDTH, longest.to_f32() * 9.0 + 76.0)
     let wide = h.width
     let points: u64 = 0
     for p in h.plan.phases {
@@ -55,7 +59,7 @@ fn fit(mut h: Hud) {
         for text in p.points { wide = std.num.max(wide, text.len().to_f32() * 8.0 + 24.0) }
     }
     let plan = if points == 0 { 0.0f32 } else { points.to_f32() * LINE + PAD * 3.0 }
-    h.size = ui.Size.new(wide, TOP + (most + 3).to_f32() * LINE + plan)
+    h.size = ui.Size.new(wide, TOP + (most + 3).to_f32() * LINE + SPLIT + plan)
 }
 
 fn declare_windows(a: App, mut sh: ui.app.Shell<Win, Msg>) {
@@ -78,64 +82,94 @@ fn declare_windows(a: App, mut sh: ui.app.Shell<Win, Msg>) {
 }
 
 fn white() -> ui.Color { ui.Color.from_rgb(0xffffff, 1.0) }
+/// Names and goals, which are read once, next to the numbers, which are read all the time.
+fn soft() -> ui.Color { ui.Color.from_rgb(0xb9c2ce, 1.0) }
+/// Everything while the game is paused.
 fn gray() -> ui.Color { ui.Color.from_rgb(0x9aa4b2, 1.0) }
+/// Only for what needs attention: in the overlay, in the window and in its graphs.
 fn amber() -> ui.Color { ui.Color.from_rgb(0xffc857, 1.0) }
 
 fn draw(h: Hud, mut v: ui.View<Msg>) {
-    let panel = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x0b0f14, 0.69)), radius: 8.0 })
-    let text = match h.status {
-        .Playing(c) => time_text(c.seconds)
-        .NoMatch => "--:--"
-        .NoData => "no data"
+    // Dark enough to read gray text over snow and spells.
+    let panel = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x0b0f14, 0.8)), radius: 8.0 })
+    let .Playing(c) = h.status else {
+        v.col("window", ui.Box { h: .Fill }) { mut v =>
+            v.col("idle", ui.Box { w: .Hug, style: panel, pad: ui.Insets.xy(10.0, PAD) }) { mut v =>
+                say_line(mut v, "why", if h.status is .NoMatch { "No match" } else { "Waiting for Dota" }, 15.0, ui.FACE_REGULAR, soft())
+            }
+        }
+        return
     }
-    let live = h.status is .Playing(c) && !c.paused
-    let clock = v.style(ui.Style { font: ui.Font.sized(24.0, ui.FACE_REGULAR), color: .Some(if live { white() } else { gray() }) })
+    let live = !c.paused
     let role = h.plan.role_for(h.hero, h.usual)
     // The window keeps its size; the panels only cover what they show.
     v.col("window", ui.Box { w: .Fill, h: .Fill, gap: PAD }) { mut v =>
         v.col("main", ui.Box { w: .Fixed(h.width), style: panel, pad: ui.Insets.xy(10.0, PAD) }) { mut v =>
             v.row("top", ui.Box { h: .Fixed(TOP - PAD * 2.0), align: .Center, justify: .Center }) { mut v =>
-                v.text("clock", text, clock)
+                say_line(mut v, "clock", time_text(c.seconds), 24.0, ui.FACE_MEDIUM, if live { white() } else { gray() })
             }
-            if h.status is .Playing(c) {
-                let lines = h.timers.lines(c.seconds, role)
-                for i in 0..lines.len() {
-                    pair(mut v, i, lines[i].name, time_text(lines[i].left), if !live { gray() } else if lines[i].soon { amber() } else { white() })
+            let lines = h.timers.lines(c.seconds, role)
+            for i in 0..lines.len() {
+                let soon = live && lines[i].soon
+                v.row_ix(i, ui.Box { h: .Fixed(LINE), align: .Center, justify: .SpaceBetween }) { mut v =>
+                    // A timer that is about to end lights up as a whole; a number behind its goal only itself.
+                    say_line(mut v, "name", lines[i].name, 15.0, ui.FACE_REGULAR, if soon { amber() } else { quiet(live) })
+                    say_line(mut v, "value", time_text(lines[i].left), 15.0, ui.FACE_MEDIUM, tone(live, soon))
                 }
-                if h.last_hits is .Some(have) {
-                    let goal = if role is .Some(r) { goal_range_at(h.plan, h.records, r, h.hero, c.seconds) } else { Option<(i64, i64)>.None }
-                    let count = if goal is .Some(want) { if want.1 > want.0 { "$have/${want.0}-${want.1}" } else { "$have/${want.0}" } } else { "$have" }
-                    let behind = goal is .Some(want) && have < want.0
-                    pair(mut v, lines.len(), "CS", count, if !live { gray() } else if behind { amber() } else { white() })
+            }
+            if !lines.is_empty() && (h.last_hits is .Some(_) || h.net_worth is .Some(_) || h.rates is .Some(_)) {
+                let hair = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xffffff, 0.14)) })
+                v.col("split", ui.Box { h: .Fixed(SPLIT), justify: .Center }) { mut v => v.rect("line", ui.Box { h: .Fixed(1.0), style: hair }) }
+            }
+            if h.last_hits is .Some(have) {
+                let goal = if role is .Some(r) { goal_range_at(h.plan, h.records, r, h.hero, c.seconds) } else { Option<(i64, i64)>.None }
+                let want = if goal is .Some(g) { if g.1 > g.0 { "${g.0}-${g.1}" } else { "${g.0}" } } else { "" }
+                against(mut v, Score { name: "CS", have: "$have", goal: want, behind: goal is .Some(g) && have < g.0 }, live)
+            }
+            if h.net_worth is .Some(have) {
+                let goal = if role is .Some(r) { at_time(immortal(r).net_worth, c.seconds) } else { Option<i64>.None }
+                against(mut v, Score { name: "NW", have: short_gold(have), goal: if goal is .Some(g) { short_gold(g) } else { "" }, behind: goal is .Some(g) && have < g }, live)
+            }
+            if h.rates is .Some(rates) {
+                v.row("rates", ui.Box { h: .Fixed(LINE), align: .Center, justify: .SpaceBetween }) { mut v =>
+                    for (name, rate) in [("GPM", rates.0), ("XPM", rates.1)] {
+                        v.row(name, ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                            say_line(mut v, "name", name, 15.0, ui.FACE_REGULAR, quiet(live))
+                            say_line(mut v, "value", "$rate", 15.0, ui.FACE_MEDIUM, tone(live, false))
+                        }
+                    }
                 }
-                if h.net_worth is .Some(have) {
-                    let goal = if role is .Some(r) { at_time(immortal(r).net_worth, c.seconds) } else { Option<i64>.None }
-                    let count = if goal is .Some(want) { "${short_gold(have)}/${short_gold(want)}" } else { short_gold(have) }
-                    let behind = goal is .Some(want) && have < want
-                    pair(mut v, lines.len() + 1, "NW", count, if !live { gray() } else if behind { amber() } else { white() })
-                }
-                if h.rates is .Some(rates) { pair(mut v, lines.len() + 2, "GPM/XPM", "${rates.0}/${rates.1}", if live { white() } else { gray() }) }
             }
         }
-        if h.status is .Playing(c) && role is .Some(r) && h.plan.phase_at(r, c.seconds) is .Some(at) {
-            let title = v.style(ui.Style { font: ui.Font.sized(15.0, ui.FACE_REGULAR), color: .Some(amber()) })
-            let point = v.style(ui.Style { font: ui.Font.sized(15.0, ui.FACE_REGULAR), color: .Some(white()) })
-            v.col("plan", ui.Box { style: panel, pad: ui.Insets.xy(10.0, PAD) }) { mut v =>
-                v.row("title", ui.Box { h: .Fixed(LINE), align: .Center }) { mut v => v.text("t", h.plan.phases[at].title, title) }
+        if role is .Some(r) && h.plan.phase_at(r, c.seconds) is .Some(at) {
+            v.col("plan", ui.Box { w: .Hug, style: panel, pad: ui.Insets.xy(10.0, PAD) }) { mut v =>
+                v.row("title", ui.Box { w: .Hug, h: .Fixed(LINE), align: .Center }) { mut v => say_line(mut v, "t", h.plan.phases[at].title, 15.0, ui.FACE_MEDIUM, white()) }
                 for i in 0..h.plan.phases[at].points.len() {
-                    v.row_ix(i, ui.Box { h: .Fixed(LINE), align: .Center }) { mut v => v.text("p", h.plan.phases[at].points[i], point) }
+                    v.row_ix(i, ui.Box { w: .Hug, h: .Fixed(LINE), align: .Center }) { mut v => say_line(mut v, "p", h.plan.phases[at].points[i], 15.0, ui.FACE_REGULAR, soft()) }
                 }
             }
         }
     }
 }
 
-/// A line with a name on the left and a value on the right.
-fn pair(mut v: ui.View<Msg>, ix: u64, name: str, value: str, color: ui.Color) {
-    let style = v.style(ui.Style { font: ui.Font.sized(15.0, ui.FACE_REGULAR), color: .Some(color) })
-    v.row_ix(ix, ui.Box { h: .Fixed(LINE), align: .Center, justify: .SpaceBetween }) { mut v =>
-        v.text("name", name, style)
-        v.text("value", value, style)
+priv fn quiet(live: bool) -> ui.Color { if live { soft() } else { gray() } }
+priv fn tone(live: bool, warn: bool) -> ui.Color { if !live { gray() } else if warn { amber() } else { white() } }
+
+fn say_line(mut v: ui.View<Msg>, key: str, text: str, size: f32, face: u8, color: ui.Color) {
+    let style = v.style(ui.Style { font: ui.Font.sized(size, face), color: .Some(color) })
+    v.text(key, text, style)
+}
+
+/// A number of the match and, in a quieter color, the goal for this moment.
+struct Score { name: str, have: str, goal: str = "", behind: bool = false }
+
+priv fn against(mut v: ui.View<Msg>, s: Score, live: bool) {
+    v.row(s.name, ui.Box { h: .Fixed(LINE), align: .Center, justify: .SpaceBetween }) { mut v =>
+        say_line(mut v, "name", s.name, 15.0, ui.FACE_REGULAR, quiet(live))
+        v.row("numbers", ui.Box { w: .Hug, align: .Center }) { mut v =>
+            say_line(mut v, "have", s.have, 15.0, ui.FACE_MEDIUM, tone(live, s.behind))
+            if !s.goal.is_empty() { say_line(mut v, "goal", " / ${s.goal}", 15.0, ui.FACE_REGULAR, quiet(live)) }
+        }
     }
 }
 

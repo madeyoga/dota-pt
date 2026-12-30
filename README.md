@@ -87,14 +87,17 @@ page. List a hero under `[heroes]` in `plan.toml` to always use one role for tha
 
 - **Game plan:** each phase in `plan.toml` belongs to a role and shows its points for a
   few seconds when it starts. The file comes with an example for mid.
-- **CS:** `96/119` means 96 last hits now, and 119 as the goal for this moment. It is amber
-  while behind.
-- **NW:** your net worth and the goal for this moment, such as `8.1k/8.8k`.
-- **GPM/XPM:** your gold and experience per minute so far.
+- **CS:** `96 / 119` means 96 last hits now, and 119 as the goal for this moment. Your number
+  is amber while behind.
+- **NW:** your net worth and the goal for this moment, such as `8.1k / 8.8k`.
+- **GPM** and **XPM:** your gold and experience per minute so far.
+
+Amber always means that something needs attention: a timer that is about to end, or a number
+behind its goal.
 
 The goals are the average of Immortal players in your role at that moment, stored in the
 app. To use last-hit goals of your own, add them for a role in `plan.toml`, as the example
-for carry does. A goal can be a range: `60/50-100` means at least 50 and ideally 100. After
+for carry does. A goal can be a range: `60 / 50-100` means at least 50 and ideally 100. After
 5 saved matches in a role, your own goals rise to your recent average plus 5% when that is
 higher. After your last goal, it continues with the Immortal average.
 
@@ -171,10 +174,10 @@ The top of the Settings page says what Dota sends:
 
 | Overlay | Settings page | Meaning |
 |---|---|---|
-| `no data` | `Dota has not sent anything ...` | Dota is not sending. Recheck the steps shown there |
-| `no data` | `Rejected an update: ...` | Dota is sending, but the app refused it for the reason shown |
-| No `CS` or `GPM/XPM` | `No last hits, GPM or XPM: ...` | The rest of that line says why, such as watching a match |
-| `--:--` | `Receiving updates from Dota: ...` | Connected, but no match is running |
+| `Waiting for Dota` | `Dota has not sent anything ...` | Dota is not sending. Recheck the steps shown there |
+| `Waiting for Dota` | `Rejected an update: ...` | Dota is sending, but the app refused it for the reason shown |
+| No `CS` or `GPM` | `No last hits, GPM or XPM: ...` | The rest of that line says why, such as watching a match |
+| `No match` | `Receiving updates from Dota: ...` | Connected, but no match is running |
 
 ## When it does not start
 
