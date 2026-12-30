@@ -87,8 +87,12 @@ Change it with `.\dota-pt.exe --role carry`, or list a hero under `[heroes]` in
 - **Game plan:** each phase in `plan.toml` belongs to a role and shows its points for a
   few seconds when it starts. The file comes with an example for mid.
 - **Last hits:** `CS 26/30` means 26 now and 30 needed by now to stay on course for the
-  next goal. It is amber while behind. The goals in the file are starting points. After
-  5 saved matches in a role they become your own recent average plus 5%.
+  next goal. It is amber while behind. A goal can be a range: `CS 60/50-100` means at least
+  50 and ideally 100. The numbers in the file are the minimum. After 5 saved matches in a
+  role, a goal rises to your own recent average plus 5% when that is higher.
+- **GPM/XPM:** your gold and experience per minute so far.
+
+Last hits, goals, GPM and XPM show only in matches you play, not in ones you watch.
 
 Games without a match ID, such as local bot games, and custom games are not saved.
 

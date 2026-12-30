@@ -71,6 +71,9 @@ pub struct Update.Player {
     /// Missing when watching a match, where this section lists every player instead.
     last_hits: Option<i64> = .None
     deaths: Option<i64> = .None
+    /// Gold and experience per minute so far.
+    gpm: Option<i64> = .None
+    xpm: Option<i64> = .None
     team_name: str = ""
 }
 
@@ -112,6 +115,8 @@ pub struct MatchState {
     clock: Option<MatchClock> = .None
     hero: str = ""
     last_hits: Option<i64> = .None
+    /// Gold and experience per minute.
+    rates: Option<(i64, i64)> = .None
     /// `.None` until the first update.
     updated_ns: Option<u64> = .None
 }
@@ -121,6 +126,7 @@ pub fn MatchState.update(mut s: MatchState, u: Update, now_ns: u64) {
     s.clock = .None
     s.hero = u.hero_name()
     s.last_hits = if u.player is .Some(p) { p.last_hits } else { .None }
+    s.rates = if u.player is .Some(p) && p.gpm is .Some(gpm) && p.xpm is .Some(xpm) { .Some((gpm, xpm)) } else { .None }
     if u.map is .Some(m) {
         // The clock also ticks during the draft, where it is not the match time.
         if m.game_state == "DOTA_GAMERULES_STATE_PRE_GAME" || m.game_state == "DOTA_GAMERULES_STATE_GAME_IN_PROGRESS" {

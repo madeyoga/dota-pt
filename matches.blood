@@ -128,26 +128,35 @@ pub fn personal_goal(records: [MatchRecord], role: Role, minute: i64) -> Option<
     if count < ENOUGH { .None } else { .Some((total * 105 + count * 100 - 1) / (count * 100)) }
 }
 
-/// The last hits to have at `now`, on straight lines between the goals. `.None` after the last one.
+/// The last hits to have at the least at `now`.
 pub fn goal_at(p: Plan, records: [MatchRecord], role: Role, hero: str, now: i64) -> Option<i64> {
+    if goal_range_at(p, records, role, hero, now) is .Some(goal) { .Some(goal.0) } else { .None }
+}
+
+/// The least and the best last hits to aim for at `now`, on straight lines between the goals.
+/// `.None` after the last one. The player's own average can raise a goal, never lower it.
+pub fn goal_range_at(p: Plan, records: [MatchRecord], role: Role, hero: str, now: i64) -> Option<(i64, i64)> {
     let for_hero = false
     for g in p.goals { if g.role == role && !hero.is_empty() && g.hero == hero { for_hero = true } }
-    let (from_time, from_count) = (0i64, 0i64)
-    let to: Option<(i64, i64)> = .None
+    let (from_time, from_least, from_best) = (0i64, 0i64, 0i64)
+    let to: Option<(i64, i64, i64)> = .None
     for g in p.goals {
         if g.role != role || g.hero != (if for_hero { hero } else { "" }) { continue }
-        let count = if p.personal_goals && !for_hero { personal_goal(records, role, g.minute) ?? g.last_hits } else { g.last_hits }
+        let own = if p.personal_goals && !for_hero { personal_goal(records, role, g.minute) ?? 0 } else { 0 }
+        let least = std.num.max(g.last_hits, own)
+        let best = std.num.max(g.best, least)
         let time = g.minute * 60
         if time <= now {
-            if time >= from_time { from_time = time; from_count = count }
-        } else if to is .Some(best) && best.0 <= time {
+            if time >= from_time { from_time = time; from_least = least; from_best = best }
+        } else if to is .Some(nearest) && nearest.0 <= time {
             continue
         } else {
-            to = .Some((time, count))
+            to = .Some((time, least, best))
         }
     }
     if now < 0 { return .None }
-    if now == from_time && now > 0 { return .Some(from_count) }
+    if now == from_time && now > 0 { return .Some((from_least, from_best)) }
     let .Some(next) = to else { return .None }
-    .Some(from_count + (next.1 - from_count) * (now - from_time) / (next.0 - from_time))
+    let (done, all) = (now - from_time, next.0 - from_time)
+    .Some((from_least + (next.1 - from_least) * done / all, from_best + (next.2 - from_best) * done / all))
 }

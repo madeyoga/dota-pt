@@ -257,9 +257,12 @@ test "every role has goals by default" {
     for role in ROLES { assert goal_at(p, [], role, "", 300) is .Some }
     assert goal_at(p, [], .Mid, "", 0) == Option<i64>.Some(0)
     assert goal_at(p, [], .Mid, "", 150) == Option<i64>.Some(12)
-    assert goal_at(p, [], .Mid, "", 300) == Option<i64>.Some(24)
+    assert goal_at(p, [], .Mid, "", 300) == Option<i64>.Some(25)
     assert goal_at(p, [], .Mid, "", 450) == Option<i64>.Some(37)
-    assert goal_at(p, [], .Mid, "", 1200) == Option<i64>.Some(115)
+    assert goal_range_at(p, [], .Mid, "", 450) == Option<(i64, i64)>.Some((37, 62))
+    assert goal_range_at(p, [], .Mid, "", 600) == Option<(i64, i64)>.Some((50, 100))
+    assert goal_at(p, [], .Mid, "", 900) == Option<i64>.Some(125)
+    assert goal_at(p, [], .Mid, "", 1200) == Option<i64>.Some(200)
     assert goal_at(p, [], .Mid, "", 1201) is .None && goal_at(p, [], .Mid, "", -30) is .None
 }
 
@@ -270,7 +273,7 @@ test "a goal for one hero is used for that hero only" {
 }
 
 test "refuses a plan it cannot follow" {
-    for bad in ["[heroes]\naxe = \"jungle\"", "[[phase]]\nrole = \"mid\"\ntitle = \"x\"", "[[phase]]\nat = \"1:00\"", "[[phase]]\nrole = \"mid\"\nat = \"1:00\"\npoints = [1]", "[[goal]]\nrole = \"mid\"", "[[goal]]\nrole = \"mid\"\nlast_hits = { x = 1 }"] {
+    for bad in ["[heroes]\naxe = \"jungle\"", "[[phase]]\nrole = \"mid\"\ntitle = \"x\"", "[[phase]]\nat = \"1:00\"", "[[phase]]\nrole = \"mid\"\nat = \"1:00\"\npoints = [1]", "[[goal]]\nrole = \"mid\"", "[[goal]]\nrole = \"mid\"\nlast_hits = { x = 1 }", "[[goal]]\nrole = \"mid\"\nlast_hits = { 5 = [9, 3] }"] {
         let refused = try { let _ = parse_plan(bad)?; false } catch { BadSettings { .. } => true }
         assert refused
     }
@@ -342,7 +345,10 @@ test "personal goals follow the last ten matches in a role" {
     assert personal_goal(records, .Mid, 10) == Option<i64>.Some(42)
     assert personal_goal(records, .Mid, 5) is .None && personal_goal(records, .Carry, 10) is .None
     assert personal_goal(records.view_of()[0..4], .Mid, 10) is .None
-    assert goal_at(p, records, .Mid, "", 600) == Option<i64>.Some(42)
+    // The player's average is below the plan, so the plan's minimum stays.
+    assert goal_range_at(p, records, .Mid, "", 600) == Option<(i64, i64)>.Some((50, 100))
+    for i in 0..records.len() { records[i].marks[0].last_hits = 60 }
+    assert goal_range_at(p, records, .Mid, "", 600) == Option<(i64, i64)>.Some((63, 100))
     p.personal_goals = false
     assert goal_at(p, records, .Mid, "", 600) == Option<i64>.Some(50)
 }
@@ -363,10 +369,10 @@ test "asks for a role once" {
 
 test "reads the hero and last hits, also when watching a match" {
     let s = MatchState {}
-    s.update(std.json.decode<Update>(r#"{"player":{"last_hits":7,"denies":1},"hero":{"id":106,"name":"npc_dota_hero_ember_spirit"}}"#)?, 1)
-    assert s.hero == "ember_spirit" && s.last_hits == Option<i64>.Some(7)
+    s.update(std.json.decode<Update>(r#"{"player":{"last_hits":7,"denies":1,"gpm":520,"xpm":610},"hero":{"id":106,"name":"npc_dota_hero_ember_spirit"}}"#)?, 1)
+    assert s.hero == "ember_spirit" && s.last_hits == Option<i64>.Some(7) && s.rates == Option<(i64, i64)>.Some((520, 610))
     s.update(std.json.decode<Update>(r#"{"player":{"team2":{"player0":{"last_hits":7}}},"hero":{"team2":{"player0":{"id":1}}}}"#)?, 2)
-    assert s.hero == "" && s.last_hits is .None
+    assert s.hero == "" && s.last_hits is .None && s.rates is .None
 }
 
 /// A mid (slot 130) and a hard support (slot 1), with their lanes.

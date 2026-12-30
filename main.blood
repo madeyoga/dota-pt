@@ -9,6 +9,7 @@ struct Hud {
     status: Status = .NoData
     hero: str = ""
     last_hits: Option<i64> = .None
+    rates: Option<(i64, i64)> = .None
     timers: Timers
     plan: Plan
     usual: Option<Role>
@@ -37,7 +38,7 @@ fn fit(mut h: Hud) {
         for text in p.points { wide = std.num.max(wide, text.len().to_f32() * 8.0 + 24.0) }
     }
     let plan = if points == 0 { 0.0f32 } else { points.to_f32() * LINE + PAD * 3.0 }
-    h.size = ui.Size.new(wide, TOP + (most + 1).to_f32() * LINE + plan)
+    h.size = ui.Size.new(wide, TOP + (most + 2).to_f32() * LINE + plan)
 }
 
 fn declare_window(h: Hud, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
@@ -77,11 +78,12 @@ fn draw(h: Hud, mut v: ui.View<Msg>) {
                     pair(mut v, i, lines[i].name, time_text(lines[i].left), if !live { gray() } else if lines[i].soon { amber() } else { white() })
                 }
                 if h.last_hits is .Some(have) {
-                    let goal = if role is .Some(r) { goal_at(h.plan, h.records, r, h.hero, c.seconds) } else { Option<i64>.None }
-                    let count = if goal is .Some(want) { "$have/$want" } else { "$have" }
-                    let behind = goal is .Some(want) && have < want
+                    let goal = if role is .Some(r) { goal_range_at(h.plan, h.records, r, h.hero, c.seconds) } else { Option<(i64, i64)>.None }
+                    let count = if goal is .Some(want) { if want.1 > want.0 { "$have/${want.0}-${want.1}" } else { "$have/${want.0}" } } else { "$have" }
+                    let behind = goal is .Some(want) && have < want.0
                     pair(mut v, lines.len(), "CS", count, if !live { gray() } else if behind { amber() } else { white() })
                 }
+                if h.rates is .Some(rates) { pair(mut v, lines.len() + 1, "GPM/XPM", "${rates.0}/${rates.1}", if live { white() } else { gray() }) }
             }
         }
         if h.status is .Playing(c) && role is .Some(r) && h.plan.phase_at(r, c.seconds) is .Some(at) {
@@ -138,6 +140,7 @@ fn run(settings: Settings, move hud: Hud, matches: str, recording: str, listener
                     h.status = f.state.status(now)
                     if h.hero != f.state.hero { h.hero = f.state.hero.clone() }
                     h.last_hits = f.state.last_hits
+                    h.rates = f.state.rates
                 })
             },
         ) {}
