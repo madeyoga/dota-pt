@@ -10,10 +10,15 @@ pub struct Feed {
     record: MatchRecord = MatchRecord {}
     /// The clock at its last update.
     last_clock: Option<i64> = .None
+    /// Whether the hero was alive then.
+    alive: bool = false
+    /// When the last raw update was recorded.
+    raw_at: u64 = 0
 }
 
 /// Where to save matches, and what decides their role.
-pub struct Saver { dir: str, plan: Plan, usual: Option<Role> }
+/// `recording` is a file for raw updates, or empty.
+pub struct Saver { dir: str, plan: Plan, usual: Option<Role>, recording: str = "" }
 
 /// Answers Dota's updates, ignoring any that lack the token, and prints what arrives.
 pub layer Gsi(move feed: std.sync.Shared<std.sync.Mutex<Feed>>, move token: str, move saver: Saver): http.App needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
@@ -38,14 +43,15 @@ pub layer Gsi(move feed: std.sync.Shared<std.sync.Mutex<Feed>>, move token: str,
         let now = std.sys.Clock.now()
         std.sync.Shared.with_mutex(feed, { mut f => f.state.update(update, now) })
         let game_state = if update.map is .Some(m) { m.game_state.clone() } else { "in the menus" }
-        save_match(feed, saver, update)
+        if !saver.recording.is_empty() { record_raw(feed, saver.recording, body.replace(token, "hidden"), now) }
+        save_match(feed, saver, update, body)
         report(feed, "Receiving updates from Dota: $game_state")
         http.Response.empty(200)
     }
 }
 
 /// Adds an update to the match file when it shows something new. Updates arrive one at a time.
-priv fn save_match(feed: std.sync.Shared<std.sync.Mutex<Feed>>, saver: Saver, u: Update) needs { std.sys.Fs, std.sys.Stdio } {
+priv fn save_match(feed: std.sync.Shared<std.sync.Mutex<Feed>>, saver: Saver, u: Update, body: str) needs { std.sys.Fs, std.sys.Stdio } {
     if !worth_saving(u) { return }
     let .Some(m) = u.map else { return }
     let (record, last_clock) = std.sync.Shared.with_mutex(feed, { f => (f.record.clone(), f.last_clock) })
@@ -57,7 +63,15 @@ priv fn save_match(feed: std.sync.Shared<std.sync.Mutex<Feed>>, saver: Saver, u:
         record = open_record(saver.dir, move fresh)
         last_clock = .None
     }
-    if record.observe(u, last_clock) {
+    let scene = read_scene(body)
+    let was_alive = std.sync.Shared.with_mutex(feed, { mut f =>
+        let before = f.alive
+        f.alive = scene.alive ?? false
+        before
+    })
+    let died = was_alive && scene.alive is .Some(false)
+    if died { record.falls.push(scene.death(m.clock_time, record.hero)) }
+    if record.observe(u, last_clock) || died {
         let saved = try { save_record(saver.dir, record)?; true } catch { std.sys.IoError { .. } => false }
         if !saved { std.sys.Stdio.eprintln("Could not save this match in ${saver.dir}") }
     }
@@ -65,6 +79,18 @@ priv fn save_match(feed: std.sync.Shared<std.sync.Mutex<Feed>>, saver: Saver, u:
         f.record = record.clone()
         f.last_clock = .Some(m.clock_time)
     })
+}
+
+/// Adds a raw update to the recording, at most once a second.
+priv fn record_raw(feed: std.sync.Shared<std.sync.Mutex<Feed>>, path: str, line: str, now: u64) needs { std.sys.Fs, std.sys.Stdio } {
+    let due = std.sync.Shared.with_mutex(feed, { mut f =>
+        let due = f.raw_at == 0 || now - f.raw_at >= 1_000_000_000
+        if due { f.raw_at = now }
+        due
+    })
+    if !due { return }
+    let saved = try { append_line(path, line)?; true } catch { std.sys.IoError { .. } => false }
+    if !saved { report(feed, "Could not save the recording") }
 }
 
 /// Prints `line` unless it was the last one: updates arrive many times a second.

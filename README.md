@@ -59,7 +59,8 @@ Everything you can change is in `%APPDATA%\dota-pt`. Restart dota-pt after a cha
 | `timers.toml` | Map timings and your own reminders |
 | `plan.toml` | Your game plan, last-hit goals and the heroes you always play in one role |
 | `matches\` | What happened in each match, one file per match |
-| `history.html` | The match history page, rebuilt by `--history` and `--import` |
+| `pools.json`, `notes.json` | Your heroes per role and your answers in the review |
+| `heroes.json`, `patches.json` | Downloaded from OpenDota |
 
 ## Timers and your own reminders
 
@@ -91,32 +92,62 @@ Change it with `.\dota-pt.exe --role carry`, or list a hero under `[heroes]` in
 
 Games without a match ID, such as local bot games, and custom games are not saved.
 
-## Match history
+## History, hero comparison and review
 
-```powershell
-.\dota-pt.exe --history
-```
+These open in your browser, from a small server that only your computer can reach. Keep
+the terminal window open while you use them.
 
-This opens a page in your browser with your last-hit trend, results per hero and role,
-and item times. You can filter it by role, hero, patch and number of matches. The page
-is a file on your computer and sends nothing anywhere.
+| Command | Opens |
+|---|---|
+| `.\dota-pt.exe --history` | Last-hit trend, results per hero and role, and item times |
+| `.\dota-pt.exe --heroes` | Your heroes compared against the picks so far |
+| `.\dota-pt.exe --review` | What to work on after each match |
+| `.\dota-pt.exe --import` | Adds past matches from OpenDota first, then opens the review |
 
-dota-pt saves each match while it runs. To add older ones:
+### Import
 
-```powershell
-.\dota-pt.exe --import
-```
+dota-pt saves each match while it runs. The import adds older matches and what only a
+replay knows. It asks for your Dota friend ID the first time and reads your public
+matches from [OpenDota](https://www.opendota.com). It needs **Expose Public Match Data**
+turned on in Dota's options.
 
-This asks for your Dota friend ID the first time and reads your public matches from
-[OpenDota](https://www.opendota.com). It needs **Expose Public Match Data** turned on in
-Dota's options. Each run lists your last 100 matches and reads up to 30 of them in
-detail, so run it again to add more.
+Each run lists your last 100 matches, reads up to 30 of them in detail, and asks OpenDota
+to read up to 5 recent replays it has not read yet. Run it again to add more.
 
 - Last hits, items, role and lane are known only for matches whose replay OpenDota has read.
-- OpenDota knows the lane, not the role. dota-pt guesses that the player with the most
-  last hits in a lane is the core. To correct it, change `role` in the match's file.
+- The role is OpenDota's estimate. To correct it, change `role` in the match's file.
 - A lane counts as won or lost when one side had over 10% more gold in it at 10:00.
 - Imported matches count toward your last-hit goals too.
+
+### Hero comparison
+
+Type in the picks you see. dota-pt never reads the draft or looks up other players. Save a
+list of heroes for each role on the same page.
+
+The percentage is an estimate from three things:
+
+- Win rates at the rank you choose, from public matches. Divine and Immortal count as one.
+- Matchups from professional matches of the last year, moved toward even when there are few
+  games. OpenDota has no matchups by rank or lane.
+- Your own results, once you have 20 games on a hero in that role.
+
+### Review
+
+Every line comes from a fixed rule and shows its numbers. Last hits are compared with your
+goals. Items are compared with the times under `[[item]]` in `plan.toml`, or else with your
+average on that hero. Power runes are checked for mid and Wisdom Shrines for supports.
+
+A death is flagged when you were alone, well past the river, and your team had no vision of
+the spot. dota-pt records that from your own minimap while you play, and never shows it
+during the match. For deaths it did not record, it only checks that no teammate was fighting
+at the time. When you mark most deaths of one kind as not a mistake, that kind is hidden.
+
+The table after each power rune shows only for roles that have a plan in `plan.toml`.
+
+### Recording a match
+
+`.\dota-pt.exe --record` runs the overlay and also saves Dota's updates to a file, for
+finding problems. The file holds your Steam name and ID, so look at it before sharing it.
 
 ## When there is no clock
 

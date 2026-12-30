@@ -106,7 +106,7 @@ fn pair(mut v: ui.View<Msg>, ix: u64, name: str, value: str, color: ui.Color) {
     }
 }
 
-fn run(settings: Settings, move hud: Hud, matches: str, listener: std.os.Fd) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, ui.WindowHost } fails { std.sys.IoError } {
+fn run(settings: Settings, move hud: Hud, matches: str, recording: str, listener: std.os.Fd) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, ui.WindowHost } fails { std.sys.IoError } {
     let feed = std.sync.Shared.new_mutex<Feed>(Feed {})
     defer std.sync.Shared.release_mutex(move feed)
     let stop = std.sync.Atomic.new(false)
@@ -115,7 +115,7 @@ fn run(settings: Settings, move hud: Hud, matches: str, listener: std.os.Fd) nee
     scope {
         let server = fork {
             try {
-                provide { Gsi(feed.share(), settings.token.clone(), Saver { dir: matches.clone(), plan: plan.clone(), usual }) } {
+                provide { Gsi(feed.share(), settings.token.clone(), Saver { dir: matches.clone(), plan: plan.clone(), usual, recording: recording.clone() }) } {
                     http.serve_on(listener, http.ServeOptions { tick_ms: .Some(100), drain_ms: 100 }) { _ms =>
                         if stop.load(.Acquire) { http.TickAction.Stop } else { http.TickAction.Continue }
                     }?
@@ -151,13 +151,16 @@ fn run(settings: Settings, move hud: Hud, matches: str, listener: std.os.Fd) nee
 }
 
 @derive(Copy)
-enum Task { Overlay, Role(Role), RemoveSetup, History, Import }
+enum Task { Overlay, Role(Role), Record, RemoveSetup, History, Heroes, Review, Import }
 
 const USAGE: str = "Usage: dota-pt [option]
   (no option)     start the overlay
   --role ROLE     change your usual role and start: carry, mid, offlane, soft-support, hard-support
   --history       open your match history in the browser
-  --import        add past matches from OpenDota, then open the history
+  --review        open the review of your matches in the browser
+  --heroes        compare your heroes with the picks so far, in the browser
+  --import        add past matches from OpenDota, then open the review
+  --record        start the overlay and save Dota's raw updates, for finding problems
   --remove-setup  remove the dota-pt file from Dota"
 
 fn task_of(args: Vec<str>) -> Option<Task> {
@@ -166,6 +169,9 @@ fn task_of(args: Vec<str>) -> Option<Task> {
     if args.len() != 1 { return .None }
     if args[0] == "--remove-setup" { return .Some(.RemoveSetup) }
     if args[0] == "--history" { return .Some(.History) }
+    if args[0] == "--heroes" { return .Some(.Heroes) }
+    if args[0] == "--review" { return .Some(.Review) }
+    if args[0] == "--record" { return .Some(.Record) }
     if args[0] == "--import" { return .Some(.Import) }
     .None
 }
@@ -192,11 +198,15 @@ pub fn main() -> u8 {
                 if !ask_friend_id(mut settings, config, steam)? { return 0 }
                 import_matches(settings.friend_id, matches, patches)?
             }
-            if task is .History | .Import {
-                let page = std.path.join(dir, "history.html")
-                write_history(page, HistoryData { records: load_records(matches)?, patches: load_patches(patches), mine: plan.heroes.map { h => h.hero.clone() }, role: if settings.role is .Some(r) { r.key() } else { "" } })?
-                say("Match history: $page")
-                if !open_file(page) { say("Open that file in your browser.") }
+            if task is .Heroes && !load_heroes(std.path.join(dir, "heroes.json")).is_fresh(std.sys.Clock.wall().ns / 1_000_000_000) {
+                if ask_yes("Download hero results and matchups from OpenDota? This takes about 4 minutes, once every two weeks.")? {
+                    update_heroes(std.path.join(dir, "heroes.json"), settings.friend_id)?
+                }
+            }
+            if task is .History | .Heroes | .Review | .Import {
+                let role = if settings.role is .Some(r) { r.key() } else { "" }
+                let tab = match task { .History => "history", .Heroes => "heroes", _ => "review" }
+                serve_pages(Files { dir, role }, tab)?
                 return 0
             }
             let hud = Hud {
@@ -223,7 +233,9 @@ pub fn main() -> u8 {
             hud.usual = settings.role
             if settings.role is .Some(r) { say("Role: ${r.key()}. To change it, start with --role and another role.") }
             say("Listening for Dota on 127.0.0.1:${settings.port}. Press Ctrl+C to stop.")
-            run(settings, move hud, matches, listener)?
+            let recording = if task is .Record { std.path.join(dir, "recording-${std.sys.Clock.wall().ns / 1_000_000_000}.jsonl") } else { "" }
+            if !recording.is_empty() { say("Saving Dota's updates once a second, without the token: $recording") }
+            run(settings, move hud, matches, recording, listener)?
             0
         } catch {
             BadSettings { why } => { say("Bad settings: $why"); 1 }

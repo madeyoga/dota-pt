@@ -21,8 +21,9 @@ pub struct MatchRecord {
     lane: str = ""
     marks: Vec<Mark> = []
     items: Vec<ItemTime> = []
-    /// Whether an import already added everything OpenDota knows.
-    imported: bool = false
+    falls: Vec<Death> = []
+    /// Only comes from an import, after which there is nothing more to add.
+    facts: Option<Facts> = .None
 }
 
 /// A mark counts only this close after its minute, so that a reconnect does not record a late one.

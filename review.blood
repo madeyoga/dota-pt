@@ -1,0 +1,238 @@
+/// The review after a match: fixed rules that each show the numbers they used.
+namespace dota_pt
+
+/// Damage taken from heroes, by type. `other` is what OpenDota gives no type for.
+@derive(std.Json, Copy, Eq, Show)
+pub struct Damage { physical: i64 = 0, magical: i64 = 0, pure: i64 = 0, other: i64 = 0 }
+
+@derive(std.Json, Copy, Eq, Show)
+pub struct RuneTaken { at: i64, key: i64 }
+
+/// What the player did in the two minutes after a power rune appeared.
+@derive(std.Json, Eq, Show)
+pub struct AfterRune { at: i64, gold: i64, xp: i64, last_hits: i64, kills: i64, assists: i64, deaths: i64, tower_damage: i64, shrine: bool }
+
+/// What only a parsed replay knows.
+@derive(std.Json)
+pub struct Facts { damage: Damage, runes: Vec<RuneTaken>, after_runes: Vec<AfterRune> }
+
+/// The player's answer to a moment in the review.
+@derive(std.Json)
+pub struct Note { id: str, at: i64, text: str = "", mistake: Option<bool> = .None }
+
+@derive(std.Json)
+pub struct Moment { at: i64, kind: str, facts: Vec<str> }
+
+@derive(std.Json)
+pub struct Review {
+    id: str
+    /// At most three things to work on, each about something else, the largest gap first.
+    work: Vec<str>
+    /// The other rules that matched.
+    rest: Vec<str>
+    moments: Vec<Moment>
+    options: Vec<str>
+}
+
+@derive(Copy, Eq)
+priv enum Topic { LastHits, Items, Runes, Deaths }
+
+priv struct Finding { topic: Topic, text: str, gap: f64 }
+
+/// How far past the river counts as deep in enemy territory.
+const DEEP: i64 = 1500
+/// The first power rune, and how often they come.
+const FIRST_RUNE: i64 = 360
+const RUNE_EVERY: i64 = 120
+/// A kind of moment is hidden once this many are marked and 60% of them were no mistake.
+const MARKS_NEEDED: u64 = 5
+
+priv const SHRINE: i64 = 8
+
+/// Double damage, haste, illusion, invisibility, regeneration, arcane and shield. The others are
+/// bounty (5), water (7) and the Wisdom Shrine (8).
+priv fn is_power(key: i64) -> bool { (key >= 0 && key <= 4) || key == 6 || key == 9 }
+
+/// Parts, consumables and wards: when they were bought says little.
+pub const SMALL_ITEMS: str = "aegis belt_of_strength blade_of_alacrity blades_of_attack blight_stone blitz_knuckles blood_grenade boots boots_of_elves branches broadsword buckler chainmail cheese circlet clarity claymore cloak cornucopia courier crown demon_edge diadem dust eagle enchanted_mango energy_booster faerie_fire flask fluffy_hat flying_courier gauntlets gem ghost gloves headdress helm_of_iron_will hyperstone infused_raindrop javelin lifesteal magic_stick mantle mithril_hammer mystic_staff ogre_axe orb_of_frost orb_of_venom pers platemail point_booster quarterstaff quelling_blade reaver refresher_shard relic ring_of_basilius ring_of_health ring_of_protection ring_of_regen robe royale_with_cheese shadow_amulet shawl slippers smoke_of_deceit sobi_mask splintmail staff_of_wizardry stout_shield talisman_of_evasion tango tango_single tiara_of_selemene tome_of_knowledge tpscroll ultimate_orb vitality_booster void_stone voodoo_mask ward_dispenser ward_observer ward_sentry wind_lace wizard_hat"
+
+priv fn is_small(item: str) -> bool { " $SMALL_ITEMS ".contains(" $item ") }
+
+/// `black_king_bar` as `Black King Bar`.
+pub fn item_label(item: str) -> str {
+    let words: Vec<str> = []
+    for word in item.split("_") {
+        if word.is_empty() { continue }
+        words.push("${std.text.ascii_upper_str(word[0..1].clone())}${word[1..word.len()].clone()}")
+    }
+    std.text.join(words, " ")
+}
+
+/// Reviews `r`. `older` are the matches before it, newest first, so a goal never includes the
+/// match it judges.
+pub fn review(p: Plan, older: [MatchRecord], r: MatchRecord, hidden: [str]) -> Review {
+    let out = Review { id: r.id.clone(), work: [], rest: [], moments: moments(r, hidden), options: [] }
+    let found: Vec<Finding> = []
+    let role = parse_role(r.role)
+    if role is .Some(known) {
+        last_hit_findings(p, older, r, known, mut found)
+        item_findings(p, older, r, known, mut found)
+        rune_findings(r, known, mut found)
+    }
+    if out.moments.len() > 0 {
+        let n = out.moments.len()
+        found.push(Finding { topic: .Deaths, text: if n == 1 { "1 possibly avoidable death" } else { "$n possibly avoidable deaths" }, gap: n.to_f64() * 0.2 })
+    }
+    found.sort_by { a, b => if a.gap > b.gap { std.Ordering.Less } else if a.gap < b.gap { std.Ordering.Greater } else { std.Ordering.Equal } }
+    let topics: Vec<Topic> = []
+    for f in found {
+        if topics.len() < 3 && !topics.contains(f.topic) {
+            topics.push(f.topic)
+            out.work.push(f.text.clone())
+        } else {
+            out.rest.push(f.text.clone())
+        }
+    }
+    // The plan is written for a role, so only that role is compared with it.
+    let planned = role is .Some(known) && p.phases.find_index { f => f.role == known } is .Some(_)
+    if r.facts is .Some(f) && planned { for a in f.after_runes { out.options.push(a.choices()) } }
+    out
+}
+
+priv fn last_hit_findings(p: Plan, older: [MatchRecord], r: MatchRecord, role: Role, mut found: Vec<Finding>) {
+    for m in r.marks {
+        if m.minute % 5 != 0 || m.minute > 20 { continue }
+        let .Some(goal) = goal_at(p, older, role, r.hero, m.minute * 60) else { continue }
+        if m.last_hits >= goal { continue }
+        found.push(Finding {
+            topic: .LastHits
+            text: "${m.last_hits} last hits at ${m.minute}:00, goal $goal"
+            gap: (goal - m.last_hits).to_f64() / goal.to_f64()
+        })
+    }
+}
+
+priv fn time_bought(r: MatchRecord, item: str) -> Option<i64> {
+    for i in r.items { if i.name == item { return i.at } }
+    .None
+}
+
+priv fn item_findings(p: Plan, older: [MatchRecord], r: MatchRecord, role: Role, mut found: Vec<Finding>) {
+    for i in r.items {
+        let .Some(at) = i.at else { continue }
+        if is_small(i.name) { continue }
+        let label = item_label(i.name)
+        if p.item_goal(role, r.hero, i.name) is .Some(by) {
+            if at > by { found.push(Finding { topic: .Items, text: "$label at ${time_text(at)}, goal ${time_text(by)}", gap: (at - by).to_f64() / std.num.max(by, 60).to_f64() }) }
+            continue
+        }
+        // Without a goal, compare with earlier matches on the same hero.
+        let (sum, count) = (0i64, 0i64)
+        for o in older {
+            if o.hero != r.hero || o.role != r.role || count == 10 { continue }
+            if time_bought(o, i.name) is .Some(before) { sum = sum + before; count = count + 1 }
+        }
+        if count < 3 { continue }
+        let usual = sum / count
+        if at > usual + 120 { found.push(Finding { topic: .Items, text: "$label at ${time_text(at)}, your average ${time_text(usual)}", gap: (at - usual).to_f64() / std.num.max(usual, 60).to_f64() }) }
+    }
+}
+
+/// Mid fights over the power runes and the supports over the shrine, so only they are checked.
+priv fn rune_findings(r: MatchRecord, role: Role, mut found: Vec<Finding>) {
+    let .Some(f) = r.facts else { return }
+    let end = if r.marks.is_empty() { 0 } else { r.marks[r.marks.len() - 1].minute * 60 }
+    let (first, every, last, what) = match role {
+        .Mid => (FIRST_RUNE, RUNE_EVERY, 840i64, "power runes")
+        .SoftSupport | .HardSupport => (420i64, 420i64, 1260i64, "Wisdom Shrines")
+        _ => return
+    }
+    let (chances, taken) = (0i64, 0i64)
+    let at = first
+    while at <= last && at + every <= end {
+        chances = chances + 1
+        let got = f.runes.find_index { t => t.at >= at && t.at < at + every && (if role == .Mid { is_power(t.key) } else { t.key == SHRINE }) }
+        if got is .Some(_) { taken = taken + 1 }
+        at = at + every
+    }
+    if chances == 0 || taken * 2 >= chances { return }
+    let until = first + (chances - 1) * every
+    let gap = (chances - taken).to_f64() / chances.to_f64() * 0.5
+    found.push(Finding { topic: .Runes, text: "$taken of $chances $what from ${time_text(first)} to ${time_text(until)}", gap })
+}
+
+/// What `a` shows the player did. More than one can hold.
+pub fn AfterRune.choices(a: AfterRune) -> str {
+    let out: Vec<str> = []
+    if a.shrine { out.push("Shrine") }
+    if a.kills + a.assists > 0 { out.push("Gank or fight") }
+    if a.tower_damage > 0 { out.push("Pressure") }
+    if a.last_hits >= 10 { out.push("Farm") }
+    if out.is_empty() { "None of the options" } else { std.text.join(out, " + ") }
+}
+
+/// Which group of deaths this belongs to, for hiding groups the player disagrees with. `.None`
+/// when it was not avoidable by the rule.
+pub fn Death.kind(d: Death) -> Option<str> {
+    let stage = if d.at < 600 { "before 10:00" } else if d.at < 1200 { "from 10:00 to 20:00" } else { "after 20:00" }
+    if d.past_river is .Some(far) && d.allies is .Some(near) && d.seen is .Some(seen) {
+        return if near == 0 && far >= DEEP && !seen { .Some("alone past the river $stage") } else { .None }
+    }
+    if d.quiet is .Some(true) { .Some("with no teammate fighting $stage") } else { .None }
+}
+
+/// Up to three avoidable deaths, the ones that cost the most time, in order of time.
+priv fn moments(r: MatchRecord, hidden: [str]) -> Vec<Moment> {
+    let picked: Vec<Death> = []
+    for d in r.falls {
+        let .Some(kind) = d.kind() else { continue }
+        let skip = false
+        for h in hidden { if h == kind { skip = true } }
+        if !skip { picked.push(d.clone()) }
+    }
+    picked.sort_by { a, b => (b.lasted ?? 0).cmp(a.lasted ?? 0) }
+    picked.truncate(3)
+    picked.sort_by { a, b => a.at.cmp(b.at) }
+    let out: Vec<Moment> = []
+    for d in picked { out.push(Moment { at: d.at, kind: d.kind() ?? "", facts: d.describe() }) }
+    out
+}
+
+priv fn Death.describe(d: Death) -> Vec<str> {
+    let out: Vec<str> = []
+    if !d.killer.is_empty() { out.push("Killed by ${item_label(d.killer)}") }
+    if d.allies is .Some(near) { out.push(if near == 0 { "No teammate within ${NEAR.to_i64()} units" } else { "$near teammates within ${NEAR.to_i64()} units" }) }
+    if d.past_river is .Some(far) { out.push(if far >= 0 { "$far units past the river" } else { "${-far} units on your side of the river" }) }
+    if d.seen is .Some(seen) { out.push(if seen { "Your team could see the spot" } else { "Your team had no vision there" }) }
+    if d.past_river is .None && d.quiet is .Some(true) { out.push("No teammate got a kill, an assist or died within 15 seconds. Your position was not recorded") }
+    if d.gold is .Some(gold) { out.push("$gold gold in hand") }
+    if d.ready.len() > 0 { out.push("Off cooldown: ${std.text.join(d.ready.map { a => item_label(a) }, ", ")}") }
+    if d.lasted is .Some(s) { out.push("$s seconds dead") }
+    out
+}
+
+/// Kinds of moments the player mostly marked as no mistake.
+pub fn hidden_kinds(records: [MatchRecord], notes: [Note]) -> Vec<str> {
+    let kinds: Vec<str> = []
+    let counts: Vec<(u64, u64)> = []
+    for n in notes {
+        let .Some(mistake) = n.mistake else { continue }
+        for r in records {
+            if r.id != n.id { continue }
+            for d in r.falls {
+                if d.at != n.at { continue }
+                let .Some(kind) = d.kind() else { continue }
+                let at = kinds.find_index { k => k == kind } ?? kinds.len()
+                if at == kinds.len() { kinds.push(kind.clone()); counts.push((0, 0)) }
+                let (all, fine) = counts[at]
+                counts[at] = (all + 1, if mistake { fine } else { fine + 1 })
+            }
+        }
+    }
+    let out: Vec<str> = []
+    for i in 0..kinds.len() {
+        let (all, fine) = counts[i]
+        if all >= MARKS_NEEDED && fine * 10 >= all * 6 { out.push(kinds[i].clone()) }
+    }
+    out
+}

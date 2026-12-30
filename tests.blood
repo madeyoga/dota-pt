@@ -391,8 +391,8 @@ test "an import completes a saved match and keeps its role" {
     let r = MatchRecord { id: "81", role: "carry", marks: [Mark { minute: 2, last_hits: 8 }] }
     r.fill_listed(std.json.decode<ListedMatch>(r#"{"match_id":81,"player_slot":130,"radiant_win":false,"hero_id":106,"start_time":1700,"deaths":4,"lane_role":2,"version":null}"#)?, "ember_spirit")
     assert r.won == Option<bool>.Some(true) && r.hero == "ember_spirit" && r.start == 1700
-    r.fill_detail(std.json.decode<Detail>(DETAIL)?, 130)
-    assert r.role == "carry" && r.lane == "won" && r.imported
+    r.fill_detail(std.json.decode<Detail>(DETAIL)?, 130, no_types()?)
+    assert r.role == "carry" && r.lane == "won" && r.facts is .Some
     assert r.marks.len() == 10 && r.marks[1] == Mark { minute: 2, last_hits: 9 }
     assert r.items == [ItemTime { name: "tango", at: .Some(-89) }, ItemTime { name: "bottle", at: .Some(70) }]
 }
@@ -411,8 +411,102 @@ test "asks before using a friend ID" {
 
 test "the page cannot be broken by its data" {
     provide { std.sys.MemFs } {
-        write_history("/h.html", HistoryData { records: [MatchRecord { id: "1", hero: "</script><b>" }], patches: load_patches("/none"), mine: [], role: "" })?
-        let page = std.sys.Fs.read_text("/h.html")?
-        assert page.contains("\\u003c/script>\\u003cb>") && !page.contains("</script><b>") && !page.contains("DATA_GOES_HERE")
+        save_record("/d/matches", MatchRecord { id: "1", hero: "</script><b>" })?
+        let html = page(page_data(Files { dir: "/d", role: "mid" })?)
+        assert html.contains("\\u003c/script>\\u003cb>") && !html.contains("</script><b>") && !html.contains("DATA_GOES_HERE")
     }
+}
+
+priv fn no_types() -> DamageTypes fails { std.json.Bad } {
+    DamageTypes { abilities: std.json.decode<std.json.Value>("{}")?, items: std.json.decode<std.json.Value>("{}")? }
+}
+
+/// A Radiant player's death, 2,000 units along both axes from the middle.
+priv fn death_scene(units: str) -> Death {
+    read_scene("{\"player\":{\"gold\":1200,\"team_name\":\"radiant\"},\"hero\":{\"xpos\":2000,\"ypos\":2000.5,\"alive\":false},\"abilities\":{\"ability0\":{\"name\":\"zuus_arc_lightning\",\"level\":4,\"passive\":false,\"cooldown\":0},\"ability1\":{\"name\":\"zuus_thundergods_wrath\",\"level\":1,\"passive\":false,\"cooldown\":40},\"ability2\":{\"name\":\"x\",\"level\":0}},\"minimap\":{$units}}").death(1300, "zuus")
+}
+
+test "describes a death from the player's own view" {
+    let me = r#""o0":{"xpos":2000,"ypos":2000,"team":2,"unitname":"npc_dota_hero_zuus","visionrange":1800}"#
+    let enemy = r#""o1":{"xpos":2100,"ypos":2000,"team":3,"unitname":"npc_dota_hero_lina","visionrange":1800}"#
+    let d = death_scene("$me,$enemy")
+    assert d.gold == Option<i64>.Some(1200) && d.past_river == Option<i64>.Some(2828)
+    assert d.allies == Option<i64>.Some(0) && d.seen == Option<bool>.Some(false) && d.ready == ["zuus_arc_lightning"]
+    assert d.kind() == Option<str>.Some("alone past the river after 20:00")
+    let warded = death_scene(r#""o0":{"xpos":2500,"ypos":2000,"team":2,"unitname":"npc_dota_observer_wards","visionrange":1600}"#)
+    assert warded.seen == Option<bool>.Some(true) && warded.allies == Option<i64>.Some(0) && warded.kind() is .None
+    let friend = death_scene(r#""o0":{"xpos":2500,"ypos":2000,"team":2,"unitname":"npc_dota_hero_lion","visionrange":100}"#)
+    assert friend.allies == Option<i64>.Some(1) && friend.kind() is .None
+}
+
+test "an update with an unexpected shape loses only the details" {
+    let odd = read_scene(r#"{"hero":{"alive":true,"xpos":5,"ypos":5},"player":{"team_name":"dire"},"minimap":[1,2]}"#)
+    assert odd.alive == Option<bool>.Some(true) && odd.units is .None
+    assert odd.death(10, "axe").allies is .None && odd.death(10, "axe").past_river == Option<i64>.Some(-7)
+    assert read_scene("not json").alive is .None
+}
+
+priv fn mid_match(id: str, at_ten: i64, bkb: i64) -> MatchRecord {
+    MatchRecord { id: id.clone(), hero: "zuus", role: "mid", marks: [Mark { minute: 10, last_hits: at_ten }, Mark { minute: 16, last_hits: 80 }], items: [ItemTime { name: "black_king_bar", at: .Some(bkb) }, ItemTime { name: "tango", at: .Some(bkb) }] }
+}
+
+test "the review shows its numbers and picks three things" {
+    let p = parse_plan("[[goal]]\nrole = \"mid\"\nlast_hits = { 10 = 50 }\n[[item]]\nrole = \"mid\"\nname = \"bottle\"\nby = \"2:00\"\n[[phase]]\nrole = \"mid\"\nat = \"1:00\"\n")?
+    let older = [mid_match("3", 50, 1500), mid_match("2", 50, 1500), mid_match("1", 50, 1500)]
+    let r = mid_match("4", 40, 1800)
+    r.items.push(ItemTime { name: "bottle", at: .Some(180) })
+    r.falls = [Death { at: 1300, quiet: .Some(true), killer: "lina" }, Death { at: 1400, quiet: .Some(false) }]
+    r.facts = .Some(Facts { damage: Damage {}, runes: [RuneTaken { at: 365, key: 1 }, RuneTaken { at: 485, key: 5 }], after_runes: [AfterRune { at: 360, gold: 900, xp: 1000, last_hits: 12, kills: 1, assists: 0, deaths: 0, tower_damage: 0, shrine: false }] })
+    let out = review(p, older, r, [])
+    assert out.work == ["Bottle at 3:00, goal 2:00", "1 of 5 power runes from 6:00 to 14:00", "40 last hits at 10:00, goal 50"]
+    assert out.rest == ["Black King Bar at 30:00, your average 25:00", "1 possibly avoidable death"]
+    assert out.moments.len() == 1 && out.moments[0].at == 1300 && out.moments[0].facts[0] == "Killed by Lina"
+    assert out.options == ["Gank or fight + Farm"]
+    // A second gap in last hits does not take another spot.
+    r.marks = [Mark { minute: 5, last_hits: 0 }, Mark { minute: 10, last_hits: 40 }, Mark { minute: 16, last_hits: 80 }]
+    assert review(p, older, r, []).work == ["0 last hits at 5:00, goal 25", "Bottle at 3:00, goal 2:00", "1 of 5 power runes from 6:00 to 14:00"]
+    // The mid plan says nothing about a carry match.
+    r.role = "carry"
+    assert review(p, older, r, []).options.is_empty()
+}
+
+test "hides a kind of moment the player disagrees with" {
+    let r = MatchRecord { id: "1" }
+    let notes: Vec<Note> = []
+    for i in 0i64..5 {
+        r.falls.push(Death { at: 1300 + i, quiet: .Some(true) })
+        notes.push(Note { id: "1", at: 1300 + i, mistake: .Some(i < 2) })
+    }
+    assert hidden_kinds([r.clone()], notes.view_of()[0..4]).is_empty()
+    let hidden = hidden_kinds([r.clone()], notes)
+    assert hidden == ["with no teammate fighting after 20:00"]
+    assert review(parse_plan("")?, [], r, hidden).moments.is_empty()
+}
+
+test "splits damage and finds quiet deaths in an imported match" {
+    let d = std.json.decode<Detail>(r#"{"teamfights":[{"start":900,"end":950}],"players":[
+{"player_slot":0,"position_est":4,"lh_t":[0,1,2,3,4,5,6,7,20,21],"gold_t":[0,0,0,0,0,0,100,200,900,950],"runes_log":[{"time":421,"key":"8"}],
+"deaths_log":[{"time":400,"key":"npc_dota_hero_lina","time_dead":20},{"time":700,"key":"npc_dota_hero_lina"},{"time":920,"key":"npc_dota_hero_lina"}],
+"damage_inflictor_received":{"null":100,"lina_laguna_blade":50,"dagon":30,"mystery":5}},
+{"player_slot":1,"kills_log":[{"time":710,"key":"npc_dota_hero_lina"}]},
+{"player_slot":128,"kills_log":[{"time":400,"key":"npc_dota_hero_x"}]}]}"#)?
+    let types = DamageTypes { abilities: std.json.decode<std.json.Value>(r#"{"lina_laguna_blade":{"dmg_type":"Pure"},"mystery":{"dmg_type":[]}}"#)?, items: std.json.decode<std.json.Value>(r#"{"dagon":{"dmg_type":"Magical"}}"#)? }
+    let r = MatchRecord { id: "1", falls: [Death { at: 402, gold: .Some(700) }] }
+    r.fill_detail(d, 0, types)
+    assert r.role == "soft-support" && r.falls.len() == 3
+    assert r.falls[0].gold == Option<i64>.Some(700) && r.falls[0].lasted == Option<i64>.Some(20) && r.falls[0].killer == "lina"
+    assert r.falls.map { f => f.quiet ?? false } == [true, false, false]
+    let f = r.facts ?? Facts { damage: Damage {}, runes: [], after_runes: [] }
+    assert f.damage == Damage { physical: 100, magical: 30, pure: 50, other: 5 }
+    assert f.after_runes == [AfterRune { at: 360, gold: 800, xp: 0, last_hits: 14, kills: 0, assists: 0, deaths: 1, tower_damage: 0, shrine: true }]
+}
+
+test "reads hero results by rank and lane" {
+    let heroes = parse_heroes(r#"[{"id":1,"name":"npc_dota_hero_antimage","localized_name":"Anti-Mage","roles":["Carry"],"1_pick":10,"1_win":4,"8_pick":2,"8_win":1}]"#, [r#"[{"hero_id":1,"lane_role":1,"time":900,"games":"27","wins":"18"},{"hero_id":1,"lane_role":1,"time":1800,"games":"3","wins":"1"}]"#, r#"[{"hero_id":1,"lane_role":4,"time":900,"games":"1","wins":"0"}]"#])?
+    assert heroes.len() == 1 && heroes[0].name == "antimage" && heroes[0].label == "Anti-Mage" && heroes[0].tags == ["Carry"]
+    assert heroes[0].picks == [10, 0, 0, 0, 0, 0, 0, 2] && heroes[0].wins[0] == 4 && heroes[0].lanes == [30, 0, 0]
+    assert !HeroData { fetched: 100, heroes: heroes.clone() }.is_fresh(200)
+    heroes[0].against.push(Against { hero_id: 2, games_played: 1, wins: 1 })
+    let d = HeroData { fetched: 100, heroes }
+    assert d.is_fresh(200) && !d.is_fresh(100 + 15 * 86400)
 }

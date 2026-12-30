@@ -1,0 +1,109 @@
+/// Records the player's own deaths from Dota's updates, for the review after the match. Nothing
+/// here is ever shown during a match.
+namespace dota_pt
+
+/// One death. Fields are missing when neither Dota nor OpenDota told them.
+@derive(std.Json)
+pub struct Death {
+    at: i64
+    killer: str = ""
+    /// Seconds until the player was back.
+    lasted: Option<i64> = .None
+    /// Gold in hand.
+    gold: Option<i64> = .None
+    /// How far past the river, in map units. Negative on the player's own side.
+    past_river: Option<i64> = .None
+    /// Teammates within `NEAR`.
+    allies: Option<i64> = .None
+    /// Whether a teammate, ward, creep or building could see the spot.
+    seen: Option<bool> = .None
+    /// Learned abilities that were off cooldown.
+    ready: Vec<str> = []
+    /// From OpenDota: no teammate got a kill, an assist or died around that time.
+    quiet: Option<bool> = .None
+}
+
+const NEAR: f64 = 1500.0
+
+/// The parts of an update that matter at a death. Read apart from `Update` and never required, so
+/// that a surprise in Dota's format cannot stop the clock.
+pub struct Scene {
+    alive: Option<bool> = .None
+    gold: Option<i64> = .None
+    x: Option<f64> = .None
+    y: Option<f64> = .None
+    team: str = ""
+    ready: Vec<str> = []
+    /// What the player's own minimap shows.
+    units: Option<Vec<Unit>> = .None
+}
+
+pub struct Unit { name: str, team: i64, x: f64, y: f64, vision: f64 }
+
+pub fn read_scene(body: str) -> Scene {
+    let s = Scene {}
+    // Whatever was read before a surprise is kept.
+    let _read: Option<()> = try fill_scene(mut s, body)
+    s
+}
+
+priv fn fill_scene(mut s: Scene, body: str) fails { std.json.Bad } {
+    let doc = std.json.Cursor.new(std.bytes.of_str(body).view_of())
+    if doc.opt_field("hero")? is .Some(hero) {
+        s.alive = hero.opt_bool("alive")?
+        s.x = hero.opt_f64("xpos")?
+        s.y = hero.opt_f64("ypos")?
+    }
+    if doc.opt_field("player")? is .Some(player) {
+        s.gold = player.opt_i64("gold")?
+        s.team = player.opt_str("team_name")? ?? ""
+    }
+    if doc.opt_field("abilities")? is .Some(found) {
+        let abilities = found
+        while abilities.next_field()? is .Some(f) {
+            if f.value.kind()? != .Object { continue }
+            let learned = (f.value.opt_i64("level")? ?? 0) > 0
+            let passive = f.value.opt_bool("passive")? ?? false
+            let waiting = (f.value.opt_f64("cooldown")? ?? 0.0) > 0.0
+            if learned && !passive && !waiting { s.ready.push(f.value.opt_str("name")? ?? "") }
+        }
+    }
+    if doc.opt_field("minimap")? is .Some(found) {
+        let minimap = found
+        let units: Vec<Unit> = []
+        while minimap.next_field()? is .Some(f) {
+            if f.value.kind()? != .Object { continue }
+            units.push(Unit {
+                name: f.value.opt_str("unitname")? ?? ""
+                team: f.value.opt_i64("team")? ?? 0
+                x: f.value.opt_f64("xpos")? ?? 0.0
+                y: f.value.opt_f64("ypos")? ?? 0.0
+                vision: f.value.opt_f64("visionrange")? ?? 0.0
+            })
+        }
+        s.units = .Some(move units)
+    }
+}
+
+/// Describes a death at `at` on the clock.
+pub fn Scene.death(s: Scene, at: i64, hero: str) -> Death {
+    let d = Death { at, gold: s.gold, ready: s.ready.clone() }
+    let (Option.Some(x), Option.Some(y)) = (s.x, s.y) else { return d }
+    if s.team != "radiant" && s.team != "dire" { return d }
+    // Radiant's base is in the bottom left corner, and the river runs along x + y = 0.
+    let toward_dire = (x + y) / 1.41421356
+    d.past_river = .Some((if s.team == "radiant" { toward_dire } else { -toward_dire }).to_i64())
+    let .Some(units) = s.units else { return d }
+    let mine: i64 = if s.team == "radiant" { 2 } else { 3 }
+    let (allies, seen) = (0i64, false)
+    for u in units {
+        if u.team != mine || u.name == "npc_dota_hero_$hero" { continue }
+        let (dx, dy) = (u.x - x, u.y - y)
+        let squared = dx * dx + dy * dy
+        if u.name.starts_with("npc_dota_hero_") && squared <= NEAR * NEAR { allies = allies + 1 }
+        if squared <= u.vision * u.vision { seen = true }
+    }
+    d.allies = .Some(allies)
+    d.seen = .Some(seen)
+    d
+}

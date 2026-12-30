@@ -32,6 +32,9 @@ pub struct Phase { role: Role, at: i64, show: i64, title: str, points: Vec<str> 
 /// Last hits to have at a minute, for a role or for one hero in that role.
 pub struct Goal { role: Role, hero: str, minute: i64, last_hits: i64 }
 
+/// When an item should be bought at the latest.
+pub struct ItemGoal { role: Role, hero: str, name: str, by: i64 }
+
 pub struct HeroRole { hero: str, role: Role }
 
 pub struct Plan {
@@ -40,6 +43,18 @@ pub struct Plan {
     heroes: Vec<HeroRole>
     phases: Vec<Phase>
     goals: Vec<Goal>
+    items: Vec<ItemGoal>
+}
+
+/// The latest time for `item`. One written for the hero wins.
+pub fn Plan.item_goal(p: Plan, role: Role, hero: str, item: str) -> Option<i64> {
+    let found: Option<i64> = .None
+    for g in p.items {
+        if g.role != role || g.name != item { continue }
+        if g.hero == hero { return .Some(g.by) }
+        if g.hero.is_empty() { found = .Some(g.by) }
+    }
+    found
 }
 
 /// The role for `hero`, or the player's usual one.
@@ -121,11 +136,18 @@ last_hits = { 10 = 12, 20 = 30 }
 [[goal]]
 role = "hard-support"
 last_hits = { 10 = 6, 20 = 20 }
+
+# When you want an item at the latest, for the review after a match. Add hero = "..." to use it
+# for that hero only. Items without a time here are compared with your own average.
+# [[item]]
+# role = "mid"
+# name = "bottle"
+# by = "2:30"
 "#
 
 pub fn parse_plan(text: str) -> Plan fails { BadSettings } {
     let doc = toml.parse(text) catch { e => fail BadSettings { why: "plan.toml line ${e.line}: ${e.msg}" } }
-    let out = Plan { heroes: [], phases: [], goals: [] }
+    let out = Plan { heroes: [], phases: [], goals: [], items: [] }
     if doc.get_bool("personal_goals") is .Some(on) { out.personal_goals = on }
     if doc.get("heroes") is .Some(.Table(entries)) {
         for e in entries { out.heroes.push(HeroRole { hero: e.key.clone(), role: role_from(e.value, e.key)? }) }
@@ -149,6 +171,12 @@ pub fn parse_plan(text: str) -> Plan fails { BadSettings } {
             if minute < 1 || minute > 600 || count < 0 { fail BadSettings { why: "plan.toml: last_hits must pair minutes with counts, such as { 5 = 20 }" } }
             out.goals.push(Goal { role, hero: t.get_str("hero") ?? "", minute, last_hits: count })
         }
+    }
+    for t in doc.get_array("item") ?? [] {
+        let name = t.get_str("name") ?? ""
+        let .Some(by) = time_of(t, "by", "plan.toml")? else { fail BadSettings { why: "plan.toml: item \"$name\" needs a by time" } }
+        if name.is_empty() { fail BadSettings { why: "plan.toml: an item needs a name, such as black_king_bar" } }
+        out.items.push(ItemGoal { role: role_of(t, "role")?, hero: t.get_str("hero") ?? "", name, by })
     }
     out
 }

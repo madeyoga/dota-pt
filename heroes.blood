@@ -1,0 +1,133 @@
+/// What the hero comparison needs: each hero's results by rank and against every other hero.
+namespace dota_pt
+
+/// Results against one other hero, from professional matches of the last year.
+@derive(std.Json, Copy)
+pub struct Against { hero_id: i64, games_played: i64, wins: i64 }
+
+@derive(std.Json)
+pub struct Hero {
+    id: i64
+    /// As in Dota's files, without the prefix.
+    name: str
+    label: str
+    /// OpenDota's tags, such as `Disabler`.
+    tags: Vec<str> = []
+    /// Public matches and wins by rank, Herald first and Immortal last. OpenDota leaves Immortal
+    /// empty.
+    picks: Vec<i64> = []
+    wins: Vec<i64> = []
+    /// Matches seen in the safe lane, mid and offlane.
+    lanes: Vec<i64> = []
+    against: Vec<Against> = []
+}
+
+@derive(std.Json)
+pub struct HeroData {
+    /// Seconds since 1970.
+    fetched: i64 = 0
+    /// The player's rank, 1 for Herald to 8 for Immortal, or 0 when not known.
+    rank: i64 = 0
+    heroes: Vec<Hero> = []
+}
+
+@derive(std.Json)
+pub struct LaneCount { hero_id: i64, lane_role: i64, games: str }
+
+@derive(std.Json, Copy)
+pub struct Profile { rank_tier: Option<i64> = .None }
+
+/// The heroes the player picks from in each role.
+@derive(std.Json)
+pub struct Pool { role: str, heroes: Vec<str> }
+
+const REFRESH_AFTER: i64 = 14 * 86400
+const RANKS: i64 = 8
+
+pub fn load_heroes(path: str) -> HeroData needs { std.sys.Fs } {
+    let text: Option<str> = try std.sys.Fs.read_text(path)
+    let .Some(json) = text else { return HeroData {} }
+    let saved: Option<HeroData> = try std.json.decode<HeroData>(json)
+    saved ?? HeroData {}
+}
+
+/// Whether every hero has matchups, and none of it is old.
+pub fn HeroData.is_fresh(d: HeroData, now: i64) -> bool {
+    !d.heroes.is_empty() && now - d.fetched < REFRESH_AFTER && d.heroes.find_index { h => h.against.is_empty() } is .None
+}
+
+pub fn parse_heroes(stats: str, lanes: [str]) -> Vec<Hero> fails { std.json.Bad } {
+    let out: Vec<Hero> = []
+    let list = std.json.Cursor.new(std.bytes.of_str(stats).view_of())
+    while list.next_elem()? is .Some(h) {
+        let hero = Hero {
+            id: h.i64_or("id", 0)?
+            name: h.str_or("name", "")?.replace("npc_dota_hero_", "")
+            label: h.str_or("localized_name", "")?
+            lanes: [0, 0, 0]
+        }
+        if h.opt_field("roles")? is .Some(found) {
+            let roles = found
+            while roles.next_elem()? is .Some(r) { hero.tags.push(r.as_str()?) }
+        }
+        for rank in 1..RANKS + 1 {
+            hero.picks.push(h.i64_or("${rank}_pick", 0)?)
+            hero.wins.push(h.i64_or("${rank}_win", 0)?)
+        }
+        out.push(move hero)
+    }
+    let counts: Vec<LaneCount> = []
+    for text in lanes { for l in std.json.decode<Vec<LaneCount>>(text)? { counts.push(l.clone()) } }
+    for l in counts {
+        let games = std.num.parse_i64(l.games) catch { std.Malformed { .. } | std.Overflow { .. } => continue }
+        let at = out.find_index { h => h.id == l.hero_id }
+        if at is .Some(i) && l.lane_role >= 1 && l.lane_role <= 3 {
+            let lane = (l.lane_role - 1).to_u64()
+            out[i].lanes[lane] = out[i].lanes[lane] + games
+        }
+    }
+    out
+}
+
+/// Downloads everything, one hero at a time. The file is saved as it grows, so an interrupted
+/// download continues where it stopped.
+pub fn update_heroes(path: str, friend_id: i64) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { ImportFailed, std.sys.IoError } {
+    let now = std.sys.Clock.wall().ns / 1_000_000_000
+    let data = load_heroes(path)
+    if data.heroes.is_empty() || now - data.fetched >= REFRESH_AFTER {
+        let stats = fetch("heroStats")?
+        // OpenDota cuts the full list short, so ask for one lane at a time.
+        let lanes: Vec<str> = []
+        for lane in 1..4 { lanes.push(fetch("scenarios/laneRoles?lane_role=$lane")?) }
+        let heroes = parse_heroes(stats, lanes) catch { std.json.Bad { .. } => fail unreadable("hero results") }
+        data = HeroData { fetched: now, heroes }
+        if friend_id > 0 {
+            let profile = std.json.decode<Profile>(fetch("players/$friend_id")?) catch { std.json.Bad { .. } => Profile {}, _ => ? }
+            data.rank = (profile.rank_tier ?? 0) / 10
+        }
+    }
+    let total = data.heroes.len()
+    for i in 0..total {
+        if !data.heroes[i].against.is_empty() { continue }
+        if i % 10 == 0 { say("  ${i} of $total heroes") }
+        pace()
+        let text = fetch("heroes/${data.heroes[i].id}/matchups")?
+        data.heroes[i].against = std.json.decode<Vec<Against>>(text) catch { std.json.Bad { .. } => fail unreadable("matchups") }
+        write_whole(path, std.json.encode(data))?
+    }
+}
+
+/// Reads one of the page's own files, or an empty list when there is none.
+pub fn load_pools(path: str) -> Vec<Pool> needs { std.sys.Fs } {
+    let text: Option<str> = try std.sys.Fs.read_text(path)
+    let .Some(json) = text else { return [] }
+    let saved: Option<Vec<Pool>> = try std.json.decode<Vec<Pool>>(json)
+    saved ?? []
+}
+
+pub fn load_notes(path: str) -> Vec<Note> needs { std.sys.Fs } {
+    let text: Option<str> = try std.sys.Fs.read_text(path)
+    let .Some(json) = text else { return [] }
+    let saved: Option<Vec<Note>> = try std.json.decode<Vec<Note>>(json)
+    saved ?? []
+}

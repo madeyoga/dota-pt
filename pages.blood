@@ -1,0 +1,594 @@
+/// The pages in the browser: match history, hero comparison and review. They are served only to
+/// this computer, and only to an address that holds the key.
+namespace dota_pt
+
+@derive(std.Json)
+pub struct PageData {
+    records: Vec<MatchRecord>
+    patches: Vec<Patch>
+    mine: Vec<str>
+    role: str
+    small: str
+    heroes: HeroData
+    pools: Vec<Pool>
+    reviews: Vec<Review>
+    notes: Vec<Note>
+    hidden: Vec<str>
+}
+
+/// Where the player's files are, and their usual role.
+pub struct Files { dir: str, role: str }
+
+pub fn Files.path(f: Files, name: str) -> str { std.path.join(f.dir, name) }
+
+pub fn page_data(files: Files) -> PageData needs { std.sys.Fs } fails { BadSettings, std.sys.IoError } {
+    let plan = parse_plan(load_or_create(files.path("plan.toml"), DEFAULT_PLAN)?)?
+    let records = load_records(files.path("matches"))?
+    let pools = load_pools(files.path("pools.json"))
+    let notes = load_notes(files.path("notes.json"))
+    let mine = plan.heroes.map { h => h.hero.clone() }
+    for p in pools { for hero in p.heroes { if !mine.contains(hero) { mine.push(hero.clone()) } } }
+    let hidden = hidden_kinds(records, notes)
+    let reviews: Vec<Review> = []
+    for i in 0..records.len() {
+        // Without a replay or a recorded death there is nothing to review.
+        if records[i].facts is .None && records[i].falls.is_empty() { continue }
+        reviews.push(review(plan, records.view_of()[i + 1..records.len()], records[i], hidden))
+    }
+    PageData {
+        records, patches: load_patches(files.path("patches.json")), mine, role: files.role.clone(), small: SMALL_ITEMS.clone()
+        heroes: load_heroes(files.path("heroes.json")), pools, reviews, notes, hidden
+    }
+}
+
+pub fn page(data: PageData) -> str {
+    // A `<` in the data could end the script element early.
+    PAGE.replace("DATA_GOES_HERE", std.json.encode(data).replace("<", "\\u003c"))
+}
+
+/// Serves the page and saves what the player enters in it. Every request needs `key`, so other
+/// programs and web pages cannot read or change anything.
+pub layer Pages(move files: Files, move key: str): http.App needs { std.sys.Fs, std.sys.Stdio } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/", 0)?
+        b.add(.Post, "/pools", 1)?
+        b.add(.Post, "/notes", 2)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(res) { return res }
+        if (std.bytes.to_str(req.query()) ?? "") != "key=$key" { return http.Response.text(403, "Open this page from dota-pt.") }
+        let body = std.bytes.to_str(req.body_bytes()) ?? ""
+        try {
+            if req.route_id == 0 {
+                return http.Response.text(200, page(page_data(files)?)).with_content_type("text/html; charset=utf-8").with_header("Cache-Control", "no-store").with_header("Referrer-Policy", "no-referrer")
+            }
+            // Decoding first keeps anything else out of the files.
+            if req.route_id == 1 {
+                write_whole(files.path("pools.json"), std.json.encode(std.json.decode<Vec<Pool>>(body)?))?
+            } else {
+                write_whole(files.path("notes.json"), std.json.encode(std.json.decode<Vec<Note>>(body)?))?
+            }
+            http.Response.empty(204)
+        } catch {
+            BadSettings { why } => { say("Bad settings: $why"); http.Response.text(500, "Bad settings: $why") }
+            std.sys.IoError { path, kind } => { say("$kind: $path"); http.Response.text(500, "$kind: $path") }
+            std.json.Bad { .. } => http.Response.text(400, "Unreadable")
+        }
+    }
+}
+
+/// Opens a tab of the page in the browser and serves it until the player closes the window.
+pub fn serve_pages(move files: Files, tab: str) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio } fails { BadSettings, std.os.Errno, std.sys.IoError } {
+    // Shows a mistake in a file here instead of in the browser.
+    let _ = page_data(files)?
+    let key = std.enc.hex_str(std.sys.Random.bytes(16)?)
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+    defer std.sys.Net.close_quiet(move listener)
+    let url = "http://127.0.0.1:${std.sys.Net.local_port(listener)?}/?key=$key#$tab"
+    say("Your page: $url")
+    if !open_file(url) { say("Open that address in your browser.") }
+    say("Keep this window open while you use the page. Press Ctrl+C to stop.")
+    provide { Pages(files.clone(), key.clone()) } {
+        http.serve_on(listener, http.ServeOptions { tick_ms: .Some(1000) }) { _ms => http.TickAction.Continue } catch {
+            std.sys.IoError { path, kind } => fail std.sys.io(kind, path)
+            // Only possible when two routes are the same.
+            _ => fail std.sys.io(.Invalid, "page routes")
+        }
+    }
+}
+
+/// The patches from the last import, or the ones known when this was written.
+pub fn load_patches(path: str) -> Vec<Patch> needs { std.sys.Fs } {
+    let text: Option<str> = try std.sys.Fs.read_text(path)
+    if text is .Some(json) {
+        let saved: Option<Vec<Patch>> = try std.json.decode<Vec<Patch>>(json)
+        if saved is .Some(list) { return list }
+    }
+    [
+        Patch { name: "7.40", date: "2025-12-16T00:50:40Z" }
+        Patch { name: "7.41", date: "2026-03-24T00:50:59Z" }
+        Patch { name: "7.42", date: "2026-11-18T21:28:07Z" }
+    ]
+}
+
+/// Opens a file in its usual program, such as the browser for the page.
+pub fn open_file(path: str) -> bool needs { std.sys.Env, std.sys.Process } {
+    let windows = std.os.target() is .Windows
+    let cmd = std.sys.command(if windows { "${std.sys.Env.var("SystemRoot") ?? "C:\\Windows"}\\System32\\rundll32.exe" } else { "xdg-open" })
+    if windows { std.sys.arg(mut cmd, "url.dll,FileProtocolHandler") }
+    std.sys.arg(mut cmd, path)
+    let done: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    done is .Some
+}
+
+const PAGE: str = r##"<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>dota-pt</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --surface: light-dark(#ffffff, #191919);
+  --page: light-dark(#f7f7f7, #111111);
+  --text: light-dark(#191919, #efefef);
+  --muted: light-dark(#666666, #9c9c9c);
+  --grid: light-dark(#e4e4e4, #333333);
+  --series: light-dark(#257de0, #338ced);
+}
+* { box-sizing: border-box; }
+body { margin: 0; padding: 24px; background: var(--page); color: var(--text); font: 15px/1.5 system-ui, sans-serif; }
+main { max-width: 1120px; margin: 0 auto; }
+h1 { font-size: 24px; margin: 0 0 16px; }
+h2 { font-size: 17px; margin: 0; }
+section { background: var(--surface); border-radius: 8px; padding: 20px; margin-top: 16px; overflow-x: auto; }
+.filters { display: flex; flex-wrap: wrap; gap: 12px; }
+label { display: grid; gap: 4px; color: var(--muted); font-size: 13px; }
+select { font: inherit; font-size: 15px; padding: 6px 8px; color: var(--text); background: var(--surface); border: 1px solid var(--grid); border-radius: 6px; }
+.note { color: var(--muted); margin: 4px 0 12px; }
+table { width: 100%; border-collapse: collapse; }
+th, td { text-align: left; padding: 8px 12px 8px 0; border-bottom: 1px solid var(--grid); vertical-align: top; }
+th { color: var(--muted); font-weight: 500; font-size: 13px; white-space: nowrap; }
+.n { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.items { font-size: 13px; color: var(--muted); min-width: 260px; }
+.few { color: var(--muted); font-size: 13px; }
+#chart { position: relative; }
+#chart svg { display: block; width: 100%; height: 260px; }
+#chart text { fill: var(--muted); font-size: 12px; }
+#tip { position: absolute; top: 0; pointer-events: none; padding: 6px 10px; background: var(--surface); border: 1px solid var(--grid); border-radius: 6px; font-size: 13px; white-space: nowrap; }
+#tip b { display: block; font-size: 15px; }
+nav { display: flex; gap: 8px; margin-bottom: 20px; }
+button { font: inherit; padding: 6px 12px; color: var(--text); background: var(--surface); border: 1px solid var(--grid); border-radius: 6px; cursor: pointer; }
+nav button[aria-current="page"] { background: var(--text); color: var(--surface); }
+input, textarea { font: inherit; padding: 6px 8px; color: var(--text); background: var(--surface); border: 1px solid var(--grid); border-radius: 6px; }
+textarea { width: 100%; max-width: 640px; min-height: 60px; display: block; margin: 8px 0; }
+ul { margin: 8px 0; padding-left: 20px; }
+h3 { font-size: 15px; margin: 16px 0 0; }
+.chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0 0; align-items: center; }
+.chip { display: flex; gap: 6px; align-items: center; padding: 2px 4px 2px 10px; border: 1px solid var(--grid); border-radius: 6px; }
+.chip button { border: 0; padding: 2px 8px; }
+.chip select { padding: 2px 4px; font-size: 13px; }
+.out td { color: var(--muted); text-decoration: line-through; }
+.big { font-size: 20px; font-weight: 600; }
+.bar { height: 12px; background: var(--series); border-radius: 0 4px 4px 0; }
+td.wide { min-width: 220px; }
+td:has(> .bar) { vertical-align: middle; }
+td ul { margin: 0; padding-left: 16px; }
+.warn { border-left: 4px solid var(--series); padding-left: 12px; }
+</style>
+</head>
+<body>
+<main>
+<nav><button data-tab="history">History</button><button data-tab="heroes">Heroes</button><button data-tab="review">Review</button></nav>
+<p class="warn" id="error" role="alert" hidden></p>
+<div id="tab-history">
+<h1>Match history</h1>
+<div class="filters">
+<label>Matches <select id="count"><option value="10">Last 10</option><option value="30" selected>Last 30</option><option value="100">Last 100</option><option value="0">All</option></select></label>
+<label>Role <select id="role"></select></label>
+<label>Hero <select id="hero"></select></label>
+<label>Patch <select id="patch"></select></label>
+<label>Last hits at <select id="minute"><option value="5">5:00</option><option value="10" selected>10:00</option><option value="15">15:00</option><option value="20">20:00</option></select></label>
+</div>
+<section><h2 id="trend"></h2><p class="note" id="trendnote"></p><div id="chart"></div></section>
+<section><h2>Heroes</h2><p class="note">Averages use only the matches where the number is known. Under 20 games is not enough data to judge a hero.</p><table id="heroes"></table></section>
+<section><h2>Matches</h2><p class="note" id="matchnote"></p><table id="matches"></table></section>
+</div>
+<div id="tab-heroes" hidden>
+<h1>Compare your heroes</h1>
+<p class="note" id="nodata" hidden>There is no matchup data yet. Close dota-pt and start it with --heroes to download it.</p>
+<div class="filters">
+<label>Your role <select id="myrole"></select></label>
+<label>Show <select id="scope"><option value="pool">My heroes</option><option value="all">All heroes</option></select></label>
+<label>Rank <select id="rank"></select></label>
+</div>
+<section><h2>Picks so far</h2>
+<div class="filters">
+<label>Enemy <input id="enemy" list="names" autocomplete="off" placeholder="Type a hero"></label>
+<label>Teammate <input id="ally" list="names" autocomplete="off" placeholder="Type a hero"></label>
+<label>Banned <input id="ban" list="names" autocomplete="off" placeholder="Type a hero"></label>
+</div>
+<div class="chips" id="picks"></div>
+</section>
+<section><h2 id="compared"></h2><p class="note" id="comparednote"></p><p class="warn" id="weak" hidden></p><table id="compare"></table></section>
+<section><h2 id="pooltitle"></h2><p class="note">Saved for this role only. With no heroes here, the comparison uses all heroes for the role.</p>
+<div class="filters"><label>Add a hero <input id="pooladd" list="names" autocomplete="off" placeholder="Type a hero"></label></div>
+<div class="chips" id="pool"></div></section>
+<section><h2>Matchups</h2><p class="note">Win rate and games against each hero in professional matches of the last year, best and worst first after allowing for small numbers.</p>
+<label>Hero <select id="matchhero"></select></label><table id="matchups"></table></section>
+<datalist id="names"></datalist>
+</div>
+<div id="tab-review" hidden>
+<h1>Match review</h1>
+<div class="filters"><label>Match <select id="reviewmatch"></select></label></div>
+<div id="reviewbody"></div>
+<section><h2>Patterns</h2><p class="note" id="patternnote"></p><ul id="patterns"></ul><table id="optiontable"></table></section>
+</div>
+</main>
+<script type="application/json" id="data">DATA_GOES_HERE</script>
+<script>
+const data = JSON.parse(document.getElementById("data").textContent);
+const $ = id => document.getElementById(id);
+const ROLES = { carry: "Carry", mid: "Mid", offlane: "Offlane", "soft-support": "Soft support", "hard-support": "Hard support" };
+// Heroes whose internal name differs from the one players know.
+const NAMES = { antimage: "Anti-Mage", nevermore: "Shadow Fiend", vengefulspirit: "Vengeful Spirit", windrunner: "Windranger", zuus: "Zeus", necrolyte: "Necrophos", queenofpain: "Queen of Pain", skeleton_king: "Wraith King", rattletrap: "Clockwerk", furion: "Nature's Prophet", life_stealer: "Lifestealer", doom_bringer: "Doom", obsidian_destroyer: "Outworld Destroyer", treant: "Treant Protector", wisp: "Io", centaur: "Centaur Warrunner", magnataur: "Magnus", shredder: "Timbersaw", abyssal_underlord: "Underlord", bex: "Bex & Bogg" };
+for (const h of data.heroes.heroes) NAMES[h.name] = h.label;
+// Consumables and small parts, left out of the item times.
+const SMALL = new Set(data.small.split(" "));
+
+const pretty = s => s.split("_").map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(" ");
+const heroName = h => h ? NAMES[h] || pretty(h) : "Unknown";
+const roleName = r => ROLES[r] || "Unknown";
+const time = s => (s < 0 ? "-" : "") + Math.floor(Math.abs(s) / 60) + ":" + String(Math.abs(s) % 60).padStart(2, "0");
+const lastHits = (m, minute) => m.marks.find(k => k.minute === minute)?.last_hits;
+const mean = xs => xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null;
+const known = xs => xs.filter(x => x !== null && x !== undefined);
+const show = (x, digits = 0) => x === null || x === undefined ? "–" : x.toFixed(digits);
+const day = m => m.start ? new Date(m.start * 1000).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }) : "Unknown date";
+const patches = data.patches.map(p => ({ name: p.name, from: Date.parse(p.date) / 1000 })).sort((a, b) => a.from - b.from);
+const patchOf = m => m.start ? patches.filter(p => p.from <= m.start).pop()?.name || "" : "";
+
+function el(tag, text, cls) {
+  const e = document.createElement(tag);
+  if (text !== undefined) e.textContent = text;
+  if (cls) e.className = cls;
+  return e;
+}
+function options(id, pairs) {
+  for (const [value, text] of pairs) { const o = el("option", text); o.value = value; $(id).append(o); }
+}
+function table(id, head, rows) {
+  const t = $(id); t.replaceChildren();
+  const line = (cells, tag) => { const tr = el("tr"); for (const [text, cls] of cells) tr.append(el(tag, text, cls)); return tr; };
+  const h = el("thead"), b = el("tbody");
+  h.append(line(head, "th")); for (const r of rows) b.append(line(r, "td"));
+  t.append(h, b);
+}
+
+const all = data.records;
+const present = (key, order) => [...new Set(all.map(key))].filter(Boolean).sort(order);
+options("role", [["", "All roles"], ...Object.entries(ROLES)]);
+options("hero", [["", "All heroes"], ...(data.mine.length ? [["mine", "My heroes"]] : []), ...present(m => m.hero, (a, b) => heroName(a).localeCompare(heroName(b))).map(h => [h, heroName(h)])]);
+options("patch", [["", "All patches"], ...present(patchOf).sort((a, b) => b.localeCompare(a, undefined, { numeric: true })).map(p => [p, p])]);
+
+// Last hits only compare well within one role.
+if (all.some(m => m.role === data.role)) $("role").value = data.role;
+
+function render() {
+  const role = $("role").value, hero = $("hero").value, patch = $("patch").value, minute = +$("minute").value, count = +$("count").value;
+  let list = all.filter(m => (!role || m.role === role) && (!hero || (hero === "mine" ? data.mine.includes(m.hero) : m.hero === hero)) && (!patch || patchOf(m) === patch));
+  if (count) list = list.slice(0, count);
+  trend(list, minute);
+  heroes(list);
+  $("matchnote").textContent = list.length ? `${list.length} ${list.length === 1 ? "match" : "matches"}, newest first. Item times are when an item was first bought or carried.` : "No matches for these filters.";
+  table("matches", [["Date"], ["Hero"], ["Role"], ["Result"], ["Lane"], ["CS 5:00", "n"], ["10:00", "n"], ["15:00", "n"], ["20:00", "n"], ["Deaths", "n"], ["Items"]],
+    list.map(m => [[day(m)], [heroName(m.hero)], [roleName(m.role)], [m.won === true ? "Won" : m.won === false ? "Lost" : "–"], [m.lane ? pretty(m.lane) : "–"],
+      ...[5, 10, 15, 20].map(k => [show(lastHits(m, k)), "n"]), [show(m.deaths), "n"],
+      [m.items.filter(i => typeof i.at === "number" && !SMALL.has(i.name)).map(i => `${pretty(i.name)} ${time(i.at)}`).join(", ") || "–", "items"]]));
+}
+
+function heroes(list) {
+  const groups = new Map();
+  for (const m of list) { const k = m.hero + "/" + m.role; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(m); }
+  const rows = [...groups.values()].sort((a, b) => b.length - a.length).map(ms => {
+    const decided = ms.filter(m => typeof m.won === "boolean"), lanes = r => ms.filter(m => m.lane === r).length;
+    const laned = lanes("won") + lanes("even") + lanes("lost");
+    return [[heroName(ms[0].hero)], [roleName(ms[0].role)], [String(ms.length), "n"],
+      [decided.length ? Math.round(100 * decided.filter(m => m.won).length / decided.length) + "%" : "–", "n"],
+      [show(mean(known(ms.map(m => lastHits(m, 10))))), "n"], [show(mean(known(ms.map(m => m.deaths))), 1), "n"],
+      [laned ? `${lanes("won")} / ${lanes("even")} / ${lanes("lost")}` : "–", "n"], [ms.length < 20 ? "Not enough data" : "", "few"]];
+  });
+  table("heroes", [["Hero"], ["Role"], ["Games", "n"], ["Win rate", "n"], ["CS at 10:00", "n"], ["Deaths", "n"], ["Lane won / even / lost", "n"], [""]], rows);
+}
+
+function trend(list, minute) {
+  const box = $("chart"); box.replaceChildren();
+  $("trend").textContent = `Last hits at ${minute}:00`;
+  const pts = list.filter(m => lastHits(m, minute) !== undefined).reverse().map(m => ({ m, v: lastHits(m, minute) }));
+  $("trendnote").textContent = pts.length ? `${pts.length} of ${list.length} matches have this number, oldest on the left.` : "No match here has this number yet.";
+  if (!pts.length) return;
+  const W = Math.max(320, box.clientWidth), H = 260, L = 40, R = 90, T = 16, B = 28, NS = "http://www.w3.org/2000/svg";
+  const top = Math.max(10, ...pts.map(p => p.v)), step = [5, 10, 20, 25, 50, 100, 200].find(s => top / s <= 5) || 500, max = Math.ceil(top / step) * step;
+  const x = i => pts.length === 1 ? (L + W - R) / 2 : L + i * (W - L - R) / (pts.length - 1), y = v => T + (1 - v / max) * (H - T - B);
+  const svg = document.createElementNS(NS, "svg");
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`); svg.setAttribute("role", "img");
+  svg.setAttribute("aria-label", `Last hits at ${minute}:00 in ${pts.length} matches. The table below has every number.`);
+  const add = (tag, attrs, text) => { const e = document.createElementNS(NS, tag); for (const k in attrs) e.setAttribute(k, attrs[k]); if (text !== undefined) e.textContent = text; svg.append(e); return e; };
+  for (let v = 0; v <= max; v += step) {
+    add("line", { x1: L, x2: W - R, y1: y(v), y2: y(v), style: "stroke:var(--grid)" });
+    add("text", { x: L - 8, y: y(v) + 4, "text-anchor": "end" }, v);
+  }
+  const avg = mean(pts.map(p => p.v)), last = pts[pts.length - 1];
+  add("line", { x1: L, x2: W - R, y1: y(avg), y2: y(avg), style: "stroke:var(--muted);stroke-width:1.5;stroke-dasharray:6 4" });
+  add("text", { x: W - R + 10, y: y(avg) + 4 }, `Average ${avg.toFixed(0)}`);
+  add("polyline", { points: pts.map((p, i) => `${x(i)},${y(p.v)}`).join(" "), style: "fill:none;stroke:var(--series);stroke-width:2;stroke-linejoin:round;stroke-linecap:round" });
+  for (let i = 0; i < pts.length; i++) if (pts.length <= 30 || i === pts.length - 1) add("circle", { cx: x(i), cy: y(pts[i].v), r: 4, style: "fill:var(--series);stroke:var(--surface);stroke-width:2" });
+  if (Math.abs(y(last.v) - y(avg)) > 16) add("text", { x: x(pts.length - 1) + 10, y: y(last.v) + 4 }, `Latest ${last.v}`);
+  add("text", { x: L, y: H - 6 }, day(pts[0].m));
+  if (pts.length > 1) add("text", { x: W - R, y: H - 6, "text-anchor": "end" }, day(last.m));
+  const cross = add("line", { y1: T, y2: H - B, style: "stroke:var(--muted);visibility:hidden" });
+  const tip = el("div"); tip.id = "tip"; tip.hidden = true;
+  let at = pts.length - 1;
+  const point = i => {
+    at = Math.max(0, Math.min(pts.length - 1, i));
+    const p = pts[at], scale = svg.clientWidth / W;
+    cross.setAttribute("x1", x(at)); cross.setAttribute("x2", x(at)); cross.style.visibility = "visible";
+    tip.replaceChildren(el("b", `${p.v} last hits`), document.createTextNode(`${heroName(p.m.hero)}, ${roleName(p.m.role)}, ${day(p.m)}`));
+    tip.hidden = false;
+    tip.style.left = Math.max(0, Math.min(x(at) * scale + 12, box.clientWidth - tip.offsetWidth)) + "px";
+  };
+  const hide = () => { tip.hidden = true; cross.style.visibility = "hidden"; };
+  svg.setAttribute("tabindex", "0");
+  svg.addEventListener("pointermove", e => { const px = (e.clientX - svg.getBoundingClientRect().left) * W / svg.clientWidth; point(pts.length === 1 ? 0 : Math.round((px - L) / ((W - L - R) / (pts.length - 1)))); });
+  svg.addEventListener("pointerleave", hide); svg.addEventListener("blur", hide); svg.addEventListener("focus", () => point(at));
+  svg.addEventListener("keydown", e => { if (e.key === "ArrowLeft") point(at - 1); if (e.key === "ArrowRight") point(at + 1); });
+  box.append(svg, tip);
+}
+
+for (const s of document.querySelectorAll("select")) s.addEventListener("change", render);
+addEventListener("resize", render);
+render();
+
+/* Saving */
+async function save(what, body) {
+  try {
+    const res = await fetch(`/${what}${location.search}`, { method: "POST", body: JSON.stringify(body) });
+    if (!res.ok) throw 0;
+    $("error").hidden = true;
+  } catch {
+    $("error").textContent = "Not saved. Is the dota-pt window that opened this page still running? Start it again and use the new page.";
+    $("error").hidden = false;
+  }
+}
+
+/* Tabs */
+function openTab() {
+  const tab = ["history", "heroes", "review"].find(t => t === location.hash.slice(1)) || "history";
+  for (const b of document.querySelectorAll("nav button")) {
+    const on = b.dataset.tab === tab;
+    $("tab-" + b.dataset.tab).hidden = !on;
+    if (on) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current");
+  }
+  if (tab === "history") render();
+}
+for (const b of document.querySelectorAll("nav button")) b.addEventListener("click", () => { location.hash = b.dataset.tab; });
+addEventListener("hashchange", openTab);
+
+/* Heroes */
+const HEROES = data.heroes.heroes, byName = new Map(HEROES.map(h => [h.name, h]));
+const RANKS = ["Herald", "Guardian", "Crusader", "Archon", "Legend", "Ancient", "Divine and Immortal"];
+// Who stands in the same lane, by role.
+const FACES = { carry: ["offlane", "soft-support"], "hard-support": ["offlane", "soft-support"], mid: ["mid"], offlane: ["carry", "hard-support"], "soft-support": ["carry", "hard-support"] };
+// Matchup results move toward "no effect" as if this many even games were added.
+const CAUTION = 200, OWN_CAUTION = 50, OWN_NEEDED = 20, EVEN = 0.02;
+const draft = { enemy: [], ally: [], ban: [] };
+const logit = p => Math.log(p / (1 - p)), chance = x => 1 / (1 + Math.exp(-x));
+const sum = xs => xs.reduce((a, b) => a + b, 0);
+const percent = p => (100 * p).toFixed(0) + "%";
+const poolOf = role => { let p = data.pools.find(p => p.role === role); if (!p) { p = { role, heroes: [] }; data.pools.push(p); } return p.heroes; };
+
+function guessRole(h) {
+  const lane = h.lanes.indexOf(Math.max(...h.lanes)), support = h.tags.includes("Support") && !h.tags.includes("Carry");
+  return lane === 1 ? "mid" : lane === 0 ? (support ? "hard-support" : "carry") : support ? "soft-support" : "offlane";
+}
+function fits(h, role) {
+  const all = sum(h.lanes); if (!all) return true;
+  const share = h.lanes[{ carry: 0, mid: 1, offlane: 2, "soft-support": 2, "hard-support": 0 }[role]] / all;
+  if (role.endsWith("support")) return h.tags.includes("Support") && share >= 0.15;
+  return share >= 0.25 && (role !== "carry" || h.tags.includes("Carry"));
+}
+function rankRate(h) {
+  // Divine and Immortal count as one: OpenDota has no Immortal results of its own.
+  const r = +$("rank").value, of = xs => sum(r === 7 ? xs.slice(6) : r ? [xs[r - 1]] : xs), picks = of(h.picks), wins = of(h.wins);
+  return (wins + 50) / (picks + 100);
+}
+const proRate = h => (sum(h.against.map(a => a.wins)) + 50) / (sum(h.against.map(a => a.games_played)) + 100);
+// How much better or worse than expected `h` does against `e`, in log odds.
+function edge(h, e) {
+  const a = h.against.find(a => a.hero_id === e.id) || { games_played: 0, wins: 0 };
+  const expected = chance(logit(proRate(h)) - logit(proRate(e)));
+  return { games: a.games_played, rate: a.games_played ? a.wins / a.games_played : null, shift: logit((a.wins + CAUTION * expected) / (a.games_played + CAUTION)) - logit(expected) };
+}
+function own(h, role) {
+  const ms = all.filter(m => m.hero === h.name && m.role === role && typeof m.won === "boolean");
+  return { games: ms.length, wins: ms.filter(m => m.won).length };
+}
+function judge(h, role) {
+  const base = rankRate(h), enemies = draft.enemy.map(p => ({ ...p, h: byName.get(p.name) })), allies = draft.ally.map(p => byName.get(p.name));
+  const mine = own(h, role), pros = [], cons = [];
+  let odds = logit(base) + sum(allies.map(a => logit(rankRate(a)))) - sum(enemies.map(e => logit(rankRate(e.h))));
+  if (mine.games >= OWN_NEEDED) odds += logit((mine.wins + OWN_CAUTION * base) / (mine.games + OWN_CAUTION)) - logit(base);
+  const seen = enemies.map(e => ({ e, lane: FACES[role].includes(e.role), ...edge(h, e.h) })).sort((a, b) => b.lane - a.lane || Math.abs(b.shift) - Math.abs(a.shift));
+  for (const s of seen) {
+    odds += s.shift;
+    const text = `${s.shift > 0 ? "Does well" : "Struggles"} against ${s.e.h.label}${s.lane ? ", your lane" : ""}: ${s.rate === null ? "no games" : `${percent(s.rate)} of ${s.games} games`}`;
+    if (s.shift > 0.04) pros.push(text); else if (s.shift < -0.04) cons.push(text);
+  }
+  if (allies.length >= 2) {
+    for (const [tag, need] of [["Disabler", "a stun or other disable"], ["Durable", "a tanky hero"]]) {
+      if (allies.some(a => a.tags.includes(tag))) continue;
+      if (h.tags.includes(tag)) pros.push(`Gives the team ${need}, which it lacks`); else cons.push(`Team still has no ${need.replace(/^an? /, "")}`);
+    }
+  }
+  return { h, p: chance(odds), matchups: sum(seen.map(s => s.shift)), pros, cons, mine };
+}
+function list(texts) { const u = el("ul"); for (const t of texts) u.append(el("li", t)); return u; }
+
+function compare() {
+  const role = $("myrole").value, pool = poolOf(role).filter(n => byName.has(n)), fallback = HEROES.filter(h => fits(h, role));
+  const useAll = $("scope").value === "all" || !pool.length;
+  const taken = new Set([...draft.enemy, ...draft.ally, ...draft.ban].map(p => p.name));
+  const rows = (useAll ? fallback : pool.map(n => byName.get(n))).map(h => judge(h, role)).sort((a, b) => taken.has(a.h.name) - taken.has(b.h.name) || b.p - a.p);
+  const free = rows.filter(r => !taken.has(r.h.name)), best = free[0];
+  $("compared").textContent = useAll ? `All heroes for ${roleName(role).toLowerCase()}` : `Your ${roleName(role).toLowerCase()} heroes`;
+  $("comparednote").textContent = "The percentage is an estimate, not a prediction. It combines win rates at the chosen rank, matchups from professional matches, and your own results from 20 games on a hero. It does not know which heroes combine well.";
+  const weak = draft.enemy.length && !useAll && free.length && free.every(r => r.matchups < -0.04);
+  $("weak").hidden = !weak;
+  if (weak) $("weak").textContent = `All your heroes are weak into these picks. ${[...free].sort((a, b) => b.matchups - a.matchups)[0].h.label} is the least bad. To look outside your heroes, change Show to All heroes.`;
+  const t = $("compare"); t.replaceChildren();
+  const head = el("tr"); for (const x of ["Hero", "Estimate", "Advantages", "Disadvantages", "Your results"]) head.append(el("th", x));
+  t.append(head);
+  for (const r of rows.slice(0, 30)) {
+    const tr = el("tr"), gone = taken.has(r.h.name); if (gone) tr.className = "out";
+    const p = el("td"); p.append(el("div", percent(r.p), "big"));
+    if (!gone && best !== r && best.p - r.p < EVEN) p.append(el("div", "About even with the best", "few"));
+    if (gone) p.append(el("div", "Picked or banned", "few"));
+    const pros = el("td", undefined, "wide"), cons = el("td", undefined, "wide");
+    pros.append(r.pros.length ? list(r.pros) : "–"); cons.append(r.cons.length ? list(r.cons) : "–");
+    const mine = r.mine.games ? `${percent(r.mine.wins / r.mine.games)} of ${r.mine.games} ${r.mine.games === 1 ? "game" : "games"}` : "No games";
+    const last = el("td", mine); if (r.mine.games < OWN_NEEDED) last.append(el("div", "Not enough data", "few"));
+    tr.append(el("td", r.h.label), p, pros, cons, last); t.append(tr);
+  }
+}
+function chip(text, remove, extra) {
+  const c = el("span", undefined, "chip"); c.append(el("span", text)); if (extra) c.append(extra);
+  const b = el("button", "×"); b.setAttribute("aria-label", "Remove " + text); b.addEventListener("click", remove); c.append(b); return c;
+}
+function drawPicks() {
+  const box = $("picks"); box.replaceChildren();
+  for (const [side, title] of [["enemy", "Enemy"], ["ally", "Teammate"], ["ban", "Banned"]]) for (const p of draft[side]) {
+    let pick;
+    if (side === "enemy") {
+      pick = el("select"); pick.setAttribute("aria-label", "Role of " + heroName(p.name));
+      for (const r in ROLES) { const o = el("option", ROLES[r]); o.value = r; pick.append(o); }
+      pick.value = p.role; pick.addEventListener("change", () => { p.role = pick.value; compare(); });
+    }
+    box.append(chip(`${title}: ${heroName(p.name)}`, () => { draft[side].splice(draft[side].indexOf(p), 1); drawPicks(); }, pick));
+  }
+  if (box.childElementCount) { const b = el("button", "Clear all"); b.addEventListener("click", () => { for (const k in draft) draft[k] = []; drawPicks(); }); box.append(b); }
+  compare();
+}
+function drawPool() {
+  const role = $("myrole").value, pool = poolOf(role), box = $("pool"); box.replaceChildren();
+  $("pooltitle").textContent = `My ${roleName(role).toLowerCase()} heroes`;
+  const changed = () => { save("pools", data.pools); drawPool(); };
+  for (const n of pool) box.append(chip(heroName(n), () => { pool.splice(pool.indexOf(n), 1); changed(); }));
+  if (!pool.length) {
+    const games = new Map(); for (const m of all) if (m.role === role && byName.has(m.hero)) games.set(m.hero, (games.get(m.hero) || 0) + 1);
+    const top = [...games].sort((a, b) => b[1] - a[1]).slice(0, 5).map(g => g[0]);
+    if (top.length) { const b = el("button", "Use my most played: " + top.map(heroName).join(", ")); b.addEventListener("click", () => { pool.push(...top); changed(); }); box.append(b); }
+    else box.append(el("span", "No heroes yet.", "few"));
+  }
+  compare(); drawMatchups();
+}
+function drawMatchups() {
+  const h = byName.get($("matchhero").value); if (!h) return;
+  const seen = HEROES.filter(e => e !== h).map(e => ({ e, ...edge(h, e) })).filter(s => s.games).sort((a, b) => b.shift - a.shift);
+  const good = seen.filter(s => s.shift > 0).slice(0, 8), bad = seen.filter(s => s.shift < 0).reverse().slice(0, 8);
+  const cells = s => s ? [[s.e.label], [percent(s.rate), "n"], [String(s.games), "n"]] : [[""], [""], [""]];
+  table("matchups", [["Good against"], ["Win rate", "n"], ["Games", "n"], ["Bad against"], ["Win rate", "n"], ["Games", "n"]], Array.from({ length: Math.max(good.length, bad.length) }, (_, i) => [...cells(good[i]), ...cells(bad[i])]));
+}
+// Accepts a full name, or the start of one once only one hero fits.
+function heroFrom(text) {
+  const t = text.trim().toLowerCase(); if (!t) return;
+  const exact = HEROES.find(h => h.label.toLowerCase() === t); if (exact) return exact;
+  const some = HEROES.filter(h => h.label.toLowerCase().startsWith(t)); return some.length === 1 ? some[0] : undefined;
+}
+function onHero(id, use) {
+  const go = enter => { const h = enter ? heroFrom($(id).value) : HEROES.find(h => h.label === $(id).value); if (h) { $(id).value = ""; use(h); } };
+  $(id).addEventListener("input", () => go(false)); $(id).addEventListener("keydown", e => { if (e.key === "Enter") go(true); });
+}
+for (const side of ["enemy", "ally", "ban"]) onHero(side, h => {
+  for (const k in draft) draft[k] = draft[k].filter(p => p.name !== h.name);
+  if (side !== "ban" && draft[side].length >= (side === "enemy" ? 5 : 4)) return drawPicks();
+  draft[side].push({ name: h.name, role: guessRole(h) }); drawPicks();
+});
+onHero("pooladd", h => { const pool = poolOf($("myrole").value); if (!pool.includes(h.name)) { pool.push(h.name); save("pools", data.pools); } drawPool(); });
+options("myrole", Object.entries(ROLES)); if (data.role) $("myrole").value = data.role;
+options("rank", [["0", "All ranks"], ...RANKS.map((r, i) => [String(i + 1), r])]); $("rank").value = String(Math.min(data.heroes.rank, RANKS.length));
+const sorted = [...HEROES].sort((a, b) => a.label.localeCompare(b.label));
+options("matchhero", sorted.map(h => [h.name, h.label])); for (const h of sorted) { const o = el("option"); o.value = h.label; $("names").append(o); }
+$("nodata").hidden = HEROES.length > 0;
+{ const first = poolOf($("myrole").value).find(n => byName.has(n)); if (first) $("matchhero").value = first; }
+$("myrole").addEventListener("change", drawPool); $("scope").addEventListener("change", compare); $("rank").addEventListener("change", compare); $("matchhero").addEventListener("change", drawMatchups);
+drawPicks(); drawPool();
+
+/* Review */
+const reviews = new Map(data.reviews.map(r => [r.id, r]));
+const reviewed = all.filter(m => reviews.has(m.id));
+options("reviewmatch", reviewed.map(m => [m.id, `${day(m)}, ${heroName(m.hero)}, ${roleName(m.role)}${typeof m.won === "boolean" ? (m.won ? ", won" : ", lost") : ""}`]));
+const noteFor = (id, at) => data.notes.find(n => n.id === id && n.at === at);
+function answer(id, at, change) {
+  let n = noteFor(id, at); if (!n) { n = { id, at, text: "", mistake: null }; data.notes.push(n); }
+  Object.assign(n, change); save("notes", data.notes);
+}
+function part(title, note) { const s = el("section"); s.append(el("h2", title)); if (note) s.append(el("p", note, "note")); $("reviewbody").append(s); return s; }
+function drawReview() {
+  $("reviewbody").replaceChildren();
+  const m = reviewed.find(m => m.id === $("reviewmatch").value);
+  if (!m) { part("Nothing to review yet", "Import your matches with --import. A review needs a match whose replay OpenDota has read."); return; }
+  const r = reviews.get(m.id);
+  const work = part("Work on next match", r.work.length ? "" : "No rule found anything. Goals were met, or there was too little data to tell.");
+  if (r.work.length) { const o = el("ol"); for (const t of r.work) o.append(el("li", t)); work.append(o); }
+  if (r.rest.length) { work.append(el("h3", "Also noticed"), list(r.rest)); }
+  if (r.moments.length) {
+    const s = part("Moments to think about", "Deaths that may have been avoidable. Only you know what you were going for.");
+    for (const x of r.moments) {
+      const n = noteFor(m.id, x.at), box = el("div"); box.append(el("h3", `Death at ${time(x.at)}`), list(x.facts));
+      const l = el("label", "What were you thinking?"), t = el("textarea"); t.value = n?.text || ""; t.addEventListener("change", () => answer(m.id, x.at, { text: t.value })); l.append(t);
+      const chips = el("div", undefined, "chips");
+      const says = el("span", undefined, "few"), show = () => { const v = noteFor(m.id, x.at)?.mistake; says.textContent = v === true ? "Marked as a mistake" : v === false ? "Marked as not a mistake" : ""; };
+      for (const [text, v] of [["It was a mistake", true], ["Not a mistake", false]]) { const b = el("button", text); b.addEventListener("click", () => { answer(m.id, x.at, { mistake: v }); show(); }); chips.append(b); }
+      chips.append(says); show(); box.append(l, chips); s.append(box);
+    }
+  }
+  if (m.facts) {
+    const d = m.facts.damage, all = d.physical + d.magical + d.pure + d.other;
+    if (all) {
+      const s = part("Damage taken from heroes and their items"), t = el("table");
+      for (const [k, name] of [["physical", "Physical"], ["magical", "Magical"], ["pure", "Pure"], ["other", "Type not known"]]) {
+        const tr = el("tr"), bar = el("td"), b = el("div", undefined, "bar"); b.style.width = 100 * d[k] / all + "%"; bar.style.width = "60%"; bar.append(b);
+        tr.append(el("td", name), bar, el("td", d[k].toLocaleString(), "n"), el("td", percent(d[k] / all), "n")); t.append(tr);
+      }
+      s.append(t);
+    }
+    if (r.options.length) {
+      const s = part("After each power rune", "What you did in the next two minutes, next to your plan."), t = el("table"); t.id = "after"; s.append(t);
+      table("after", [["Rune"], ["You did"], ["Last hits", "n"], ["Kills", "n"], ["Assists", "n"], ["Deaths", "n"], ["Tower damage", "n"], ["Gold", "n"], ["XP", "n"]],
+        m.facts.after_runes.map((a, i) => [[time(a.at)], [r.options[i]], ...[a.last_hits, a.kills, a.assists, a.deaths, a.tower_damage, a.gold, a.xp].map(v => [v.toLocaleString(), "n"])]));
+    }
+  }
+}
+function drawPatterns() {
+  const ul = $("patterns"); ul.replaceChildren();
+  $("patternnote").textContent = reviewed.length ? `Across ${reviewed.length} reviewed ${reviewed.length === 1 ? "match" : "matches"}.` : "Patterns show up here after a few matches.";
+  const deaths = reviewed.flatMap(m => m.falls), spot = deaths.filter(d => typeof d.past_river === "number" && typeof d.allies === "number"), quiet = deaths.filter(d => typeof d.quiet === "boolean");
+  const say = (n, of, what) => { if (of) ul.append(el("li", `${n} of ${of} deaths ${what}`)); };
+  say(deaths.filter(d => d.at >= 1200).length, deaths.length, "were after 20:00");
+  say(quiet.filter(d => d.quiet).length, quiet.length, "had no teammate fighting around that time");
+  say(spot.filter(d => d.allies === 0 && d.past_river > 0).length, spot.length, "with a recorded position were alone and past the river");
+  say(spot.filter(d => d.allies === 0 && d.past_river > 0 && d.at >= 1200).length, spot.length, "with a recorded position were alone, past the river, after 20:00");
+  for (const k of data.hidden) ul.append(el("li", `Deaths ${k} are no longer shown, because you marked most of them as not a mistake.`));
+  const groups = new Map();
+  for (const m of reviewed) (reviews.get(m.id).options || []).forEach((o, i) => { const a = m.facts.after_runes[i]; if (!groups.has(o)) groups.set(o, []); groups.get(o).push(a); });
+  const rows = [...groups].sort((a, b) => b[1].length - a[1].length).map(([o, as]) => [[o], [String(as.length), "n"], [Math.round(mean(as.map(a => a.gold))).toLocaleString(), "n"], [Math.round(mean(as.map(a => a.xp))).toLocaleString(), "n"], [show(mean(as.map(a => a.deaths)), 1), "n"], [as.length < 20 ? "Not enough data" : "", "few"]]);
+  if (rows.length) table("optiontable", [["In the two minutes after a power rune"], ["Times", "n"], ["Average gold", "n"], ["Average XP", "n"], ["Deaths", "n"], [""]], rows); else $("optiontable").replaceChildren();
+}
+$("reviewmatch").addEventListener("change", drawReview);
+drawReview(); drawPatterns(); openTab();
+</script>
+</body>
+</html>
+"##
