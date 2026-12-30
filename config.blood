@@ -1,0 +1,112 @@
+/// The settings file, and the GSI file made from it.
+namespace dota_pt
+
+pub struct Settings {
+    port: u16 = 47474
+    /// Shared secret Dota sends with every update.
+    token: str
+    /// Overlay position, from the top left of the main display.
+    x: f32 = 24.0
+    y: f32 = 120.0
+    /// The `dota 2 beta` folder, when the player had to give it. Empty to look it up in Steam.
+    dota: str = ""
+}
+
+pub struct BadSettings { why: str }
+
+pub fn settings_path() -> str needs { std.sys.Env } fails { BadSettings } {
+    let dir = if std.os.target() is .Windows {
+        std.sys.Env.var("APPDATA")
+    } else if std.sys.Env.var("XDG_CONFIG_HOME") is .Some(d) {
+        Option<str>.Some(d)
+    } else if std.sys.Env.var("HOME") is .Some(home) {
+        Option<str>.Some(std.path.join(home, ".config"))
+    } else {
+        Option<str>.None
+    }
+    let .Some(base) = dir else { fail BadSettings { why: "no settings folder on this system" } }
+    std.path.join(std.path.join(base, "dota-pt"), "config.toml")
+}
+
+pub fn parse_settings(text: str) -> Settings fails { BadSettings } {
+    let doc = toml.parse(text) catch { e => fail BadSettings { why: "line ${e.line}: ${e.msg}" } }
+    let .Some(gsi) = doc.get("gsi") else { fail BadSettings { why: "[gsi] is missing" } }
+    let port = gsi.get_int("port") ?? 0
+    if port < 1 || port > 65535 { fail BadSettings { why: "gsi.port must be 1 to 65535" } }
+    let token = gsi.get_str("token") ?? ""
+    // The token goes into a quoted string in the GSI file, and an empty one would accept updates
+    // from anything on this computer.
+    if token.is_empty() || !is_alphanumeric(token) {
+        fail BadSettings { why: "gsi.token must be letters and digits only, and not empty" }
+    }
+    let s = Settings { port: port.to_u16(), token }
+    if doc.get("overlay") is .Some(o) {
+        if number(o, "x") is .Some(x) { s.x = x }
+        if number(o, "y") is .Some(y) { s.y = y }
+    }
+    if doc.get("dota") is .Some(d) { s.dota = d.get_str("path") ?? "" }
+    s
+}
+
+/// Reads the settings, creating them with a fresh token on the first run.
+pub fn load_settings(path: str) -> Settings needs { std.sys.Fs, std.sys.Random } fails { BadSettings, std.sys.IoError, std.os.Errno } {
+    if std.sys.Fs.exists(path)? {
+        let text = std.sys.Fs.read_text(path) catch {
+            std.Malformed { .. } => fail BadSettings { why: "not valid UTF-8" }
+            _ => ?
+        }
+        return parse_settings(text)?
+    }
+    let s = Settings { token: std.enc.hex_str(std.sys.Random.bytes(16)?) }
+    save_settings(path, s)?
+    s
+}
+
+pub fn save_settings(path: str, s: Settings) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let text = "[gsi]\nport = ${s.port}\ntoken = \"${s.token}\"\n\n[overlay]\nx = ${s.x}\ny = ${s.y}\n"
+    if !s.dota.is_empty() { text.push("\n[dota]\npath = ${toml.format_toml_string(s.dota)}\n") }
+    write_whole(path, text)?
+}
+
+/// Writes `text` to `path`, creating its folder. A crash never leaves half a file.
+pub fn write_whole(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if std.path.parent_view(path) is .Some(dir) { std.sys.Fs.make_dir_all(dir.to_owned())? }
+    std.sys.Fs.write_atomic(path, text)?
+}
+
+/// The file Dota reads to learn where to send updates. It asks only for the sections the app uses.
+pub fn gsi_file(s: Settings) -> str {
+    r#""dota-pt"
+{
+    "uri"       "http://127.0.0.1:PORT/"
+    "timeout"   "5.0"
+    "buffer"    "0.1"
+    "throttle"  "0.1"
+    "heartbeat" "2.0"
+    "auth"
+    {
+        "token" "TOKEN"
+    }
+    "data"
+    {
+        "provider" "1"
+        "map"      "1"
+    }
+}
+"#.replace("PORT", "${s.port}").replace("TOKEN", s.token)
+}
+
+priv fn is_alphanumeric(s: str) -> bool {
+    for i in 0..s.len() {
+        let c = std.text.ascii_lower(s.byte(i))
+        if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) { return false }
+    }
+    true
+}
+
+/// TOML keeps `24` and `24.0` apart; both are fine for a position.
+priv fn number(table: toml.Value, key: str) -> Option<f32> {
+    if table.get_float(key) is .Some(f) { return .Some(f.to_f32()) }
+    if table.get_int(key) is .Some(i) { return .Some(i.to_f32()) }
+    .None
+}

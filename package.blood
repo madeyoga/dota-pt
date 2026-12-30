@@ -1,4 +1,4 @@
-/// The overlay from `crates/`, rebuilt in Blood to compare the two.
+/// A quiet Dota 2 overlay for training habits.
 Package {
     name: "dota_pt"
     version: "0.1.0"

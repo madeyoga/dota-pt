@@ -7,7 +7,7 @@ enum Msg { Refresh }
 
 @derive(Copy)
 struct Hud {
-    clock: Option<MatchClock> = .None
+    status: Status = .NoData
     x: f32
     y: f32
 }
@@ -24,11 +24,12 @@ fn declare_window(h: Hud, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
 }
 
 fn draw(h: Hud, mut v: ui.View<Msg>) {
-    let live = h.clock is .Some(c) && !c.paused
+    let live = h.status is .Playing(c) && !c.paused
     let color = if live { ui.Color.from_rgb(0xffffff, 1.0) } else { ui.Color.from_rgb(0x9aa4b2, 1.0) }
-    let text = match h.clock {
-        .Some(c) => c.text()
-        .None => "--:--"
+    let text = match h.status {
+        .Playing(c) => c.text()
+        .NoMatch => "--:--"
+        .NoData => "no data"
     }
     let panel = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x0b0f14, 0.69)), radius: 8.0 })
     let label = v.style(ui.Style { font: ui.Font.sized(24.0, ui.FACE_REGULAR), color: .Some(color) })
@@ -37,15 +38,15 @@ fn draw(h: Hud, mut v: ui.View<Msg>) {
     }
 }
 
-fn run(settings: Settings) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks, ui.WindowHost } fails { std.sys.IoError } {
-    let state = std.sync.Shared.new_mutex<MatchState>(MatchState {})
-    defer std.sync.Shared.release_mutex(move state)
+fn run(settings: Settings, listener: std.os.Fd) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, ui.WindowHost } fails { std.sys.IoError } {
+    let feed = std.sync.Shared.new_mutex<Feed>(Feed {})
+    defer std.sync.Shared.release_mutex(move feed)
     let stop = std.sync.Atomic.new(false)
     scope {
         let server = fork {
             try {
-                provide { Gsi(state.share(), settings.token.clone()) } {
-                    http.serve_with(settings.port, http.ServeOptions { tick_ms: .Some(100), drain_ms: 100 }) { _ms =>
+                provide { Gsi(feed.share(), settings.token.clone()) } {
+                    http.serve_on(listener, http.ServeOptions { tick_ms: .Some(100), drain_ms: 100 }) { _ms =>
                         if stop.load(.Acquire) { http.TickAction.Stop } else { http.TickAction.Continue }
                     }?
                 }
@@ -57,14 +58,14 @@ fn run(settings: Settings) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std
         }
         let hud = Hud { x: settings.x, y: settings.y }
         let r = ui.app.Runner.open<ui.app.Main, Msg>()
-        // The server only finishes early when it could not start; its failure is reported below.
+        // The server only finishes early when it fails; that is reported below.
         while !server.is_finished() && r.next(
             mut hud,
             declare_window,
             { _id, h, mut v => draw(h, mut v) },
             { mut h, move _msg, mut _cmds =>
                 let now = std.sys.Clock.now()
-                h.clock = std.sync.Shared.with_mutex(state, { s => s.current(now) })
+                h.status = std.sync.Shared.with_mutex(feed, { f => f.state.status(now) })
             },
         ) {}
         r.close()
@@ -79,18 +80,30 @@ fn run(settings: Settings) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std
 pub fn main() -> u8 {
     provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost } {
         try {
-            let path = settings_path()?
-            let settings = parse_settings(std.sys.Fs.read_text(path)?)?
-            std.sys.Stdio.eprintln("Listening for Dota on 127.0.0.1:${settings.port}")
-            run(settings)?
+            let args = std.os.args()
+            let remove = args.len() == 1 && args[0] == "--remove-setup"
+            if args.len() > 0 && !remove {
+                say("Usage: dota-pt [--remove-setup]")
+                return 2
+            }
+            let config = settings_path()?
+            let settings = load_settings(config)?
+            let steam = steam_folders()
+            if remove {
+                remove_setup(mut settings, config, steam)?
+                return 0
+            }
+            say("Settings: $config")
+            let .Some(listener) = open_port(mut settings, config)? else { return 1 }
+            defer std.sys.Net.close_quiet(move listener)
+            set_up_dota(mut settings, config, steam)?
+            say("Listening for Dota on 127.0.0.1:${settings.port}. Press Ctrl+C to stop.")
+            run(settings, listener)?
             0
         } catch {
-            std.Malformed { .. } => { std.sys.Stdio.eprintln("the settings file is not valid UTF-8"); 1 }
-            BadSettings { why } => { std.sys.Stdio.eprintln("bad settings: $why"); 1 }
-            std.sys.IoError { path, kind } => {
-                std.sys.Stdio.eprintln("$kind $path (run the Rust version once to create the settings)")
-                1
-            }
+            BadSettings { why } => { say("Bad settings: $why"); 1 }
+            std.os.Errno { code } => { say("Could not create a token (error $code)"); 1 }
+            std.sys.IoError { path, kind } => { say("$kind: $path"); 1 }
         }
     }
 }

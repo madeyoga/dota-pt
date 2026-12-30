@@ -1,1 +1,6 @@
+# Built program
+/dota-pt
+*.exe
+*.pdb
+# Left over from the earlier Rust version
 /target

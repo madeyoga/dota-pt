@@ -1,44 +1,68 @@
 # dota-pt
 
-A quiet Dota 2 overlay for training habits. The plan is in
+A quiet Dota 2 overlay for training habits, written in
+[Blood](https://github.com/anomalyco/blood). The plan is in
 [issue #1](https://github.com/madeyoga/dota-pt/issues/1).
 
 So far it shows the live match clock in a small transparent window that stays
 above the game, lets clicks through and never takes focus.
 
+## Build it on Windows
+
+Blood's Windows support is experimental. You need:
+
+- LLVM 19 or newer, for `clang` and `lld-link`: `winget install LLVM.LLVM`
+- Visual Studio Build Tools with the C++ workload and a Windows SDK
+- Blood 0.0.27, from its [installer](https://github.com/anomalyco/blood/blob/v0.0.27/docs/windows-bootstrap.md#install-it)
+
+```powershell
+blood test
+blood build -o dota-pt.exe
+```
+
+### "clang failed without a verifiable depfile"
+
+Blood hides the compiler's own message here. One cause is having several Visual
+Studio versions: Clang picks the newest, even if that one lacks the C++ tools,
+and then finds no Windows headers. Load the settings of an install that has them,
+then build in the same window:
+
+```powershell
+$vs = & "C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+cmd /k "call `"$vs\VC\Auxiliary\Build\vcvars64.bat`" && powershell"
+```
+
 ## Run it
 
-1. `cargo run`. The first run prints two paths: the settings file, and a GSI file.
-2. Copy the GSI file into `game/dota/cfg/gamestate_integration/` in the Dota 2
-   install folder. Create the folder if it is missing.
-3. Add `-gamestateintegration` to Dota's launch options, set the display mode to
-   borderless window.
-4. Close Dota completely and start it again. It reads the GSI file only at startup.
+```powershell
+.\dota-pt.exe
+```
+
+It finds Dota through Steam and asks before it adds its one file,
+`gamestate_integration_dota-pt.cfg`, to Dota's `gamestate_integration` folder.
+Files from other apps there are left alone. Then:
+
+1. Add `-gamestateintegration` to Dota's launch options in Steam.
+2. Set Dota's display mode to borderless window.
+3. Close Dota completely and start it again. It reads the file only at startup.
 
 The clock dims while the game is paused. Stop the app with Ctrl+C in the terminal.
+`.\dota-pt.exe --remove-setup` removes the file from Dota again.
+
+The settings are in `%APPDATA%\dota-pt\config.toml`: the port, the token Dota sends
+with each update, and the overlay position.
 
 ## When there is no clock
 
 | Overlay | Terminal | Meaning |
 |---|---|---|
-| `no data` | nothing after `Listening for Dota` | Dota is not sending. Recheck steps 2 to 4 |
+| `no data` | nothing after `Listening for Dota` | Dota is not sending. Recheck the three steps above |
 | `no data` | `Rejected an update: ...` | Dota is sending, but the app refused it for the reason shown |
 | `--:--` | `Receiving updates from Dota: ...` | Connected, but no match is running |
 
-`config.toml` holds the overlay position, the port and the token Dota sends with
-each update. If you change the port or token, run the app again and copy the new
-GSI file.
+## Notes
 
-## Platforms
-
-- **Windows 10/11:** needs the Rust MSVC toolchain and Visual Studio Build Tools.
-- **Linux:** Wayland compositors with layer-shell, such as KDE, Sway and Hyprland.
-  GNOME and X11 are not supported. Needs a Vulkan driver.
-
-## Layout
-
-- `crates/core`: settings, GSI listener and match state. No UI code.
-- `crates/overlay`: the GPUI window and the `dota-pt` program.
-- `blood/`: the same overlay in the Blood language, to compare the two.
-
-Test with `cargo test --workspace`.
+- `package.blood` pins the compiler version because Blood does not keep backward
+  compatibility before 1.0.
+- On Linux it needs a Wayland compositor with layer-shell, Clang 19 and `wgpu-native`
+  v29 in `/usr/local`. The overlay is centered there: Blood ignores the position.

@@ -1,0 +1,166 @@
+namespace dota_pt
+
+priv const PLAYING: str = "DOTA_GAMERULES_STATE_GAME_IN_PROGRESS"
+
+priv fn update(state: str, seconds: i64, paused: bool) -> Update {
+    Update { map: .Some(Update.Map { clock_time: seconds, paused, game_state: state.clone() }) }
+}
+
+test "follows the match clock" {
+    let s = MatchState {}
+    assert s.status(0) == Status.NoData
+    s.update(update("DOTA_GAMERULES_STATE_PRE_GAME", -90, false), 1)
+    let .Playing(before) = s.status(1) else { fail std.NotFound {} }
+    assert before.text() == "-1:30"
+    s.update(update(PLAYING, 605, true), 2)
+    let .Playing(paused) = s.status(2) else { fail std.NotFound {} }
+    assert paused == MatchClock { seconds: 605, paused: true }
+    assert paused.text() == "10:05"
+}
+
+test "tells no match apart from no data" {
+    let s = MatchState {}
+    s.update(update(PLAYING, 60, false), 1)
+    assert s.status(30_000_000_000) == Status.NoData
+    s.update(update("DOTA_GAMERULES_STATE_HERO_SELECTION", 60, false), 1)
+    assert s.status(1) == Status.NoMatch
+    s.update(Update {}, 1)
+    assert s.status(1) == Status.NoMatch
+}
+
+test "reads an update and skips the parts it does not know" {
+    let u = std.json.decode<Update>(r#"{"provider":{"appid":570},"map":{"matchid":"1","clock_time":-5,"paused":false,"game_state":"X"},"previously":{"map":{"clock_time":1}},"auth":{"token":"t"}}"#)?
+    let .Some(m) = u.map else { fail std.NotFound {} }
+    assert m.clock_time == -5
+}
+
+test "reads settings, edited or not" {
+    let s = parse_settings("[gsi]\nport = 47474\ntoken = \"abc\"\n\n[overlay]\nx = 30\ny = 12.5\n")?
+    assert s.port == 47474 && s.token == "abc"
+    assert s.x == 30.0 && s.y == 12.5
+}
+
+test "refuses a token that is empty or could break out of the GSI file" {
+    for token in ["", "a b", "a}"] {
+        let refused = try { let _ = parse_settings("[gsi]\nport = 1\ntoken = \"$token\"\n")?; false } catch { BadSettings { .. } => true }
+        assert refused
+    }
+}
+
+test "creates settings once and keeps them" {
+    provide { std.sys.MemFs, std.sys.Random.Live } {
+        let first = load_settings("/cfg/dota-pt/config.toml")?
+        assert first.token.len() == 32
+        first.dota = "D:\\Games\\dota 2 beta"
+        first.port = 5000
+        save_settings("/cfg/dota-pt/config.toml", first)?
+        let again = load_settings("/cfg/dota-pt/config.toml")?
+        assert again.token == first.token && again.port == 5000 && again.dota == first.dota
+        assert again.x == 24.0 && again.y == 120.0
+    }
+}
+
+test "reads Steam's registry answer" {
+    let out = "\r\nHKEY_CURRENT_USER\\Software\\Valve\\Steam\r\n    SteamPath    REG_SZ    c:/program files (x86)/steam\r\n\r\n"
+    let .Some(dir) = parse_reg_value(out) else { fail std.NotFound {} }
+    assert dir == "c:/program files (x86)/steam"
+    assert parse_reg_value("ERROR: not found") is .None
+}
+
+test "reads Valve text files, even damaged ones" {
+    let got = parse_vdf("// note\n\"A\"\n{\n \"b\" \"x \\\"y\\\" C:\\\\z\"\n \"C\" { \"d\" \"1\" }\n}\n\"e\" \"2\"")
+    let text = std.text.join(got.map { e => "${e.path}=${e.value}" }, ";")
+    assert text == "a/b=x \"y\" C:\\z;a/c/d=1;e=2"
+    for bad in ["}", "\"", "{\"a", "\"a\\"] { let _ = parse_vdf(bad) }
+}
+
+priv const DOTA: str = "/games/steamapps/common/dota 2 beta"
+priv const CFG: str = "/cfg/config.toml"
+priv const OTHER: str = "/games/steamapps/common/dota 2 beta/game/dota/cfg/gamestate_integration/gamestate_integration_other.cfg"
+
+/// Steam in `/steam` with Dota in a second library, and another app's GSI file.
+priv fn fake_steam(launch: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    write_whole("/steam/steamapps/libraryfolders.vdf", r#""libraryfolders" { "0" { "path" "/steam" } "1" { "path" "/games" "apps" { "570" "1" } } }"#)?
+    write_whole("/steam/userdata/42/config/localconfig.vdf", "\"UserLocalConfigStore\" { \"Software\" { \"Valve\" { \"Steam\" { \"Apps\" { \"570\" { \"LastPlayed\" \"1\" \"LaunchOptions\" \"$launch\" } } } } } }")?
+    write_whole(OTHER, "other")?
+}
+
+test "installs, repairs and removes only its own file" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        fake_steam("-novid -gamestateintegration")?
+        let s = Settings { token: "abc" }
+        let path = gsi_path(DOTA)
+
+        std.sys.Stdio.Capture.feed_text("n\n")
+        set_up_dota(mut s, CFG, ["/steam"])?
+        assert !std.sys.Fs.exists(path)?
+
+        std.sys.Stdio.Capture.feed_text("y\r\n")
+        set_up_dota(mut s, CFG, ["/steam"])?
+        assert std.sys.Fs.read_text(path)? == gsi_file(s)
+        assert !std.sys.Stdio.Capture.stderr_text()?.contains("launch options")
+
+        // In place: nothing to ask.
+        std.sys.Stdio.Capture.clear_stderr()
+        set_up_dota(mut s, CFG, ["/steam"])?
+        assert !std.sys.Stdio.Capture.stderr_text()?.contains("[y/n]")
+
+        s.port = 5000
+        std.sys.Stdio.Capture.feed_text("yes\n")
+        set_up_dota(mut s, CFG, ["/steam"])?
+        assert std.sys.Fs.read_text(path)?.contains("127.0.0.1:5000/")
+
+        remove_setup(mut s, CFG, ["/steam"])?
+        assert !std.sys.Fs.exists(path)?
+        assert std.sys.Fs.read_text(OTHER)? == "other"
+    }
+}
+
+test "writes nothing without an answer" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        fake_steam("")?
+        let s = Settings { token: "abc" }
+        set_up_dota(mut s, CFG, ["/steam"])?
+        assert !std.sys.Fs.exists(gsi_path(DOTA))?
+    }
+}
+
+test "asks for the folder when Steam does not know it, and remembers it" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        fake_steam("")?
+        let s = Settings { token: "abc" }
+        std.sys.Stdio.Capture.feed_text("/nowhere\n\"$DOTA/game/dota/cfg\"\ny\n")
+        set_up_dota(mut s, CFG, [])?
+        assert s.dota == DOTA
+        assert parse_settings(std.sys.Fs.read_text(CFG)?)?.dota == DOTA
+        assert std.sys.Fs.exists(gsi_path(DOTA))?
+    }
+}
+
+test "reports the launch option" {
+    provide { std.sys.MemFs } {
+        assert launch_option(["/steam"]) == LaunchOption.Unknown
+        fake_steam("-novid")?
+        assert launch_option(["/steam"]) == LaunchOption.Missing
+        fake_steam("-GameStateIntegration")?
+        assert launch_option(["/steam"]) == LaunchOption.Set
+    }
+}
+
+test "offers another port when the first is taken" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Net.Live } {
+        let taken = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move taken)
+        let port = std.sys.Net.local_port(taken)?
+        let s = Settings { port, token: "abc" }
+        if open_port(mut s, CFG)? is .Some(fd) {
+            std.sys.Net.close_quiet(move fd)
+            assert false
+        }
+        std.sys.Stdio.Capture.feed_text("y\n")
+        let .Some(fd) = open_port(mut s, CFG)? else { fail std.NotFound {} }
+        defer std.sys.Net.close_quiet(move fd)
+        assert s.port != port && std.sys.Net.local_port(fd)? == s.port
+        assert parse_settings(std.sys.Fs.read_text(CFG)?)?.port == s.port
+    }
+}

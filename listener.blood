@@ -1,0 +1,47 @@
+/// Receives GSI updates over HTTP.
+namespace dota_pt
+
+/// What the listener shares with the overlay.
+pub struct Feed {
+    state: MatchState = MatchState {}
+    /// The last line printed, so that only changes are printed.
+    reported: str = ""
+}
+
+/// Answers Dota's updates, ignoring any that lack the token, and prints what arrives.
+pub layer Gsi(move feed: std.sync.Shared<std.sync.Mutex<Feed>>, move token: str): http.App needs { std.sys.Clock, std.sys.Stdio } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Post, "/", 0)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(res) { return res }
+        let body = std.bytes.to_str(req.body_bytes()) ?? ""
+        let update = std.json.decode<Update>(body) catch {
+            std.json.Bad { .. } => {
+                report(feed, "Rejected an update: unreadable")
+                return http.Response.empty(400)
+            }
+        }
+        let sent = if update.auth is .Some(a) { a.token.clone() } else { "" }
+        if sent != token {
+            report(feed, "Rejected an update: wrong token. Restart Dota so it reads the current GSI file")
+            return http.Response.empty(401)
+        }
+        let now = std.sys.Clock.now()
+        std.sync.Shared.with_mutex(feed, { mut f => f.state.update(update, now) })
+        let game_state = if update.map is .Some(m) { m.game_state.clone() } else { "in the menus" }
+        report(feed, "Receiving updates from Dota: $game_state")
+        http.Response.empty(200)
+    }
+}
+
+/// Prints `line` unless it was the last one: updates arrive many times a second.
+priv fn report(feed: std.sync.Shared<std.sync.Mutex<Feed>>, line: str) needs { std.sys.Stdio } {
+    let changed = std.sync.Shared.with_mutex(feed, { mut f =>
+        let changed = f.reported != line
+        if changed { f.reported = line.clone() }
+        changed
+    })
+    if changed { std.sys.Stdio.eprintln(line) }
+}

@@ -1,0 +1,109 @@
+/// Sets Dota up to send updates, asking in the terminal before it changes anything.
+namespace dota_pt
+
+/// Only this file is ever written or removed: other apps keep their own files next to it.
+const GSI_NAME: str = "gamestate_integration_dota-pt.cfg"
+
+pub fn gsi_path(dota: str) -> str {
+    std.path.normalize(std.path.join(std.path.join(dota, "game/dota/cfg/gamestate_integration"), GSI_NAME))
+}
+
+/// Makes sure Dota has a GSI file that matches the settings. The overlay still starts if the
+/// player says no, since they may set Dota up by hand.
+pub fn set_up_dota(mut s: Settings, config: str, steam: [str]) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let .Some(dota) = locate_dota(mut s, config, steam)? else {
+        say("Dota was not set up, so it will not send updates.")
+        return
+    }
+    let path = gsi_path(dota)
+    let want = gsi_file(s)
+    let exists = std.sys.Fs.exists(path)?
+    if exists && std.sys.Fs.read(path)? == std.bytes.of_str(want) {
+        say("Dota setup file is in place: $path")
+    } else {
+        let what = if exists { "The dota-pt file in your Dota folder is out of date" } else { "Dota needs one new file to send updates to dota-pt" }
+        say("$what:\n  $path\nNo other file is changed.")
+        if ask_yes("Write it?")? {
+            write_whole(path, want)?
+            say("Done. If Dota is open, close it completely and start it again: it reads the file only at startup.")
+        } else {
+            say("Nothing was written.")
+        }
+    }
+    if launch_option(steam) is .Missing {
+        say("Dota's launch options do not seem to include -gamestateintegration. To add it: in Steam, right-click Dota 2 > Properties > General > Launch Options.\nIf you just added it, Steam may not have saved it yet.")
+    }
+}
+
+/// Removes the GSI file again.
+pub fn remove_setup(mut s: Settings, config: str, steam: [str]) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let .Some(dota) = locate_dota(mut s, config, steam)? else { return }
+    let path = gsi_path(dota)
+    if std.sys.Fs.exists(path)? {
+        std.sys.Fs.remove(path)?
+        say("Removed $path")
+    } else {
+        say("Nothing to remove: $path does not exist.")
+    }
+}
+
+/// Dota's folder from the settings, from Steam, or from the player, in that order.
+priv fn locate_dota(mut s: Settings, config: str, steam: [str]) -> Option<str> needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    if !s.dota.is_empty() && is_dota(s.dota) { return .Some(s.dota.clone()) }
+    if find_dota(steam) is .Some(dir) { return .Some(dir) }
+    say("Dota was not found through Steam. In Steam: right-click Dota 2 > Manage > Browse local files, then copy that folder's path.")
+    loop {
+        let answer = ask("Dota folder (Enter to skip):")?
+        if answer.is_empty() { return .None }
+        if dota_from_input(answer) is .Some(dir) {
+            s.dota = dir.clone()
+            save_settings(config, s)?
+            return .Some(dir)
+        }
+        say("Dota is not in that folder.")
+    }
+}
+
+/// Listens on the port in the settings, or offers a free one when it is taken.
+pub fn open_port(mut s: Settings, config: str) -> Option<std.os.Fd> needs { std.sys.Fs, std.sys.Net, std.sys.Stdio } fails { std.sys.IoError } {
+    if try_port(s.port) is .Some(fd) { return .Some(fd) }
+    let free = free_port()?
+    say("Port ${s.port} is in use. If dota-pt is already running, close it and start this again.")
+    if !ask_yes("Otherwise, switch to port $free?")? { return .None }
+    s.port = free
+    save_settings(config, s)?
+    try_port(free)
+}
+
+/// A port nothing is using right now.
+priv fn free_port() -> u16 needs { std.sys.Net } fails { std.sys.IoError } {
+    // Port 0 lets the system pick.
+    let fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+    defer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.local_port(fd)?
+}
+
+priv fn try_port(port: u16) -> Option<std.os.Fd> needs { std.sys.Net } {
+    let fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(port), std.sys.ListenOptions {}) catch {
+        std.sys.IoError { .. } => return .None
+    }
+    .Some(fd)
+}
+
+fn say(line: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(line) }
+
+priv fn ask_yes(question: str) -> bool needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let answer = std.text.ascii_lower_str(ask("$question [y/n]")?)
+    answer == "y" || answer == "yes"
+}
+
+/// One trimmed line from the player. Empty when there is no terminal to answer from.
+priv fn ask(question: str) -> str needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_err_bytes("$question ")?
+    let line = std.bytes.Bytes.new()
+    // One byte at a time, so that input after the line is left for the next question.
+    while std.sys.Stdio.read_in_max(mut line, 1)? > 0 {
+        if line.view_of()[line.len() - 1] == '\n' { break }
+    }
+    (line.to_str() ?? "").trim()
+}
