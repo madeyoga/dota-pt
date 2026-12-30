@@ -9,7 +9,7 @@ use std::{
 };
 
 use anyhow::{Context as _, Result};
-use dota_pt_core::{config::OverlayConfig, listener::SharedState, state::MatchClock};
+use dota_pt_core::{config::OverlayConfig, listener::SharedState, state::Status};
 use gpui::{
     AsyncApp, Bounds, Context, Render, Window, WindowBackgroundAppearance, WindowBounds,
     WindowKind, WindowOptions, div, point, prelude::*, px, rgb, rgba, size,
@@ -18,18 +18,18 @@ use gpui::{
 const REFRESH: Duration = Duration::from_millis(100);
 
 struct Overlay {
-    clock: Option<MatchClock>,
+    status: Status,
 }
 
 impl Overlay {
     fn new(state: SharedState, cx: &mut Context<Self>) -> Self {
         cx.spawn(async move |this, cx| {
             loop {
-                let clock =
-                    state.lock().unwrap_or_else(PoisonError::into_inner).clock(Instant::now());
+                let status =
+                    state.lock().unwrap_or_else(PoisonError::into_inner).status(Instant::now());
                 let updated = this.update(cx, |this, cx| {
-                    if this.clock != clock {
-                        this.clock = clock;
+                    if this.status != status {
+                        this.status = status;
                         cx.notify();
                     }
                 });
@@ -40,16 +40,17 @@ impl Overlay {
             }
         })
         .detach();
-        Self { clock: None }
+        Self { status: Status::NoData }
     }
 }
 
 impl Render for Overlay {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let (text, color) = match self.clock {
-            Some(clock) if clock.paused => (clock.to_string(), rgb(0x9aa4b2)),
-            Some(clock) => (clock.to_string(), rgb(0xffffff)),
-            None => ("--:--".to_owned(), rgb(0x9aa4b2)),
+        let (text, color) = match self.status {
+            Status::Playing(clock) if clock.paused => (clock.to_string(), rgb(0x9aa4b2)),
+            Status::Playing(clock) => (clock.to_string(), rgb(0xffffff)),
+            Status::NoMatch => ("--:--".to_owned(), rgb(0x9aa4b2)),
+            Status::NoData => ("no data".to_owned(), rgb(0x9aa4b2)),
         };
         div()
             .size_full()

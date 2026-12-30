@@ -12,10 +12,18 @@ above the game, lets clicks through and never takes focus.
 2. Copy the GSI file into `game/dota/cfg/gamestate_integration/` in the Dota 2
    install folder. Create the folder if it is missing.
 3. Add `-gamestateintegration` to Dota's launch options, set the display mode to
-   borderless window, and start a match.
+   borderless window.
+4. Close Dota completely and start it again. It reads the GSI file only at startup.
 
-The overlay shows `--:--` until a match is running, and dims while the game is
-paused. Stop it with Ctrl+C in the terminal.
+The clock dims while the game is paused. Stop the app with Ctrl+C in the terminal.
+
+## When there is no clock
+
+| Overlay | Terminal | Meaning |
+|---|---|---|
+| `no data` | nothing after `Listening for Dota` | Dota is not sending. Recheck steps 2 to 4 |
+| `no data` | `Rejected an update: ...` | Dota is sending, but the app refused it for the reason shown |
+| `--:--` | `Receiving updates from Dota: ...` | Connected, but no match is running |
 
 `config.toml` holds the overlay position, the port and the token Dota sends with
 each update. If you change the port or token, run the app again and copy the new

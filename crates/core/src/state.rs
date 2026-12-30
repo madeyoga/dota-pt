@@ -34,7 +34,16 @@ impl fmt::Display for MatchClock {
     }
 }
 
-/// What is known about the match right now.
+/// What the app can say about the match right now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Status {
+    /// Dota is not sending updates, or none were accepted.
+    NoData,
+    /// Dota is sending updates, but no match clock is running.
+    NoMatch,
+    Playing(MatchClock),
+}
+
 #[derive(Debug, Default)]
 pub struct MatchState {
     latest: Option<(Instant, Option<MatchClock>)>,
@@ -45,9 +54,12 @@ impl MatchState {
         self.latest = Some((now, map.and_then(MatchClock::from_map)));
     }
 
-    /// The match clock, or `None` outside a match or when updates have stopped.
-    pub fn clock(&self, now: Instant) -> Option<MatchClock> {
-        let (at, clock) = self.latest?;
-        (now.saturating_duration_since(at) <= STALE_AFTER).then_some(clock)?
+    pub fn status(&self, now: Instant) -> Status {
+        match self.latest {
+            Some((at, clock)) if now.saturating_duration_since(at) <= STALE_AFTER => {
+                clock.map_or(Status::NoMatch, Status::Playing)
+            }
+            _ => Status::NoData,
+        }
     }
 }

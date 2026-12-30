@@ -9,7 +9,7 @@ use std::{
 use dota_pt_core::{
     config::GsiConfig,
     listener::{self, SharedState},
-    state::MatchClock,
+    state::{MatchClock, Status},
 };
 
 fn start() -> (SocketAddr, SharedState) {
@@ -43,24 +43,31 @@ fn update(token: &str, game_state: &str, clock_time: i32, paused: bool) -> Strin
 
 const PLAYING: &str = "DOTA_GAMERULES_STATE_GAME_IN_PROGRESS";
 
-fn clock(state: &SharedState) -> Option<MatchClock> {
-    state.lock().unwrap().clock(Instant::now())
+fn status(state: &SharedState) -> Status {
+    state.lock().unwrap().status(Instant::now())
+}
+
+fn playing(seconds: i32, paused: bool) -> Status {
+    Status::Playing(MatchClock { seconds, paused })
 }
 
 #[test]
 fn follows_the_match_clock() {
     let (address, state) = start();
-    assert_eq!(clock(&state), None);
+    assert_eq!(status(&state), Status::NoData);
 
-    assert_eq!(
-        send(address, "POST", &update("secret", "DOTA_GAMERULES_STATE_PRE_GAME", -90, false)),
-        200
-    );
-    assert_eq!(clock(&state).unwrap().to_string(), "-1:30");
+    let before_horn = update("secret", "DOTA_GAMERULES_STATE_PRE_GAME", -90, false);
+    assert_eq!(send(address, "POST", &before_horn), 200);
+    assert_eq!(status(&state), playing(-90, false));
 
     assert_eq!(send(address, "POST", &update("secret", PLAYING, 605, true)), 200);
-    assert_eq!(clock(&state), Some(MatchClock { seconds: 605, paused: true }));
-    assert_eq!(clock(&state).unwrap().to_string(), "10:05");
+    assert_eq!(status(&state), playing(605, true));
+}
+
+#[test]
+fn formats_the_clock_like_the_game() {
+    let text = |seconds| MatchClock { seconds, paused: false }.to_string();
+    assert_eq!([text(-90), text(-5), text(0), text(605)], ["-1:30", "-0:05", "0:00", "10:05"]);
 }
 
 #[test]
@@ -71,18 +78,18 @@ fn has_no_clock_outside_a_match() {
         r#"{"auth":{"token":"secret"}}"#.to_owned(),
     ] {
         send(address, "POST", &update("secret", PLAYING, 60, false));
-        assert!(clock(&state).is_some());
+        assert_eq!(status(&state), playing(60, false));
         assert_eq!(send(address, "POST", &body), 200);
-        assert_eq!(clock(&state), None);
+        assert_eq!(status(&state), Status::NoMatch);
     }
 }
 
 #[test]
-fn drops_the_clock_when_updates_stop() {
+fn reports_no_data_when_updates_stop() {
     let (address, state) = start();
     send(address, "POST", &update("secret", PLAYING, 60, false));
     let later = Instant::now() + Duration::from_secs(30);
-    assert_eq!(state.lock().unwrap().clock(later), None);
+    assert_eq!(state.lock().unwrap().status(later), Status::NoData);
 }
 
 #[test]
@@ -92,5 +99,5 @@ fn rejects_bad_requests_without_changing_state() {
     assert_eq!(send(address, "POST", r#"{"map":null}"#), 401);
     assert_eq!(send(address, "POST", "not json"), 400);
     assert_eq!(send(address, "GET", ""), 405);
-    assert_eq!(clock(&state), None);
+    assert_eq!(status(&state), Status::NoData);
 }
