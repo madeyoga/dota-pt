@@ -55,7 +55,8 @@ After that only the overlay and the icon show. The window opens by itself again 
 is missing or out of date. The clock dims while the game is paused. To stop the app, right-click
 its icon and choose Quit.
 
-Everything you can change is in `%APPDATA%\dota-pt`. Restart dota-pt after a change.
+Everything you can change is in `%APPDATA%\dota-pt`. After a change to `timers.toml` or `plan.toml`,
+click **Reload** on the Settings page. After a change to `config.toml`, restart dota-pt.
 
 | File | Holds |
 |---|---|
@@ -70,8 +71,8 @@ Everything you can change is in `%APPDATA%\dota-pt`. Restart dota-pt after a cha
 
 ## Timers and your own reminders
 
-The timings are in `timers.toml`. A line changes color 15 seconds before its time. When a patch moves a rune, edit the file; no new build is
-needed. Your own reminders go in the same file:
+The timings are in `timers.toml`. A line changes color 15 seconds before its time. When a patch moves a rune, edit the file and click
+**Reload**; no new build is needed. Your own reminders go in the same file:
 
 ```toml
 [[timer]]
@@ -126,15 +127,30 @@ the overlay running. Starting `dota-pt.exe` again also opens the window.
 | Heroes | Your heroes compared for the picks so far, and each hero's best and worst matchups and teammates |
 | Settings | Dota's setup and what it sends, your role and heroes, the overlays, reading the picks from the screen, imports, recording and your files |
 
+The right end of the top row says what Dota is up to and how a download is going. Click it to go to
+Settings.
+
 **Move them** on the Settings page shows where both overlays go, and you drag them to
 another place.
+
+### Keyboard
+
+| Keys | Do |
+|---|---|
+| `Ctrl+1` to `Ctrl+4` | Open a page |
+| `Tab`, `Enter` | Go to the next control, press it |
+| `Alt+Left`, `Alt+Right` | Go to the older or newer review |
+| `Up`, `Down`, or the first letters of a name | Move through an open list. `Enter` chooses, `Escape` closes it |
+| `Left`, `Right` | Move through the matches in the graph. `Enter` opens the review |
 
 ### Import
 
 dota-pt saves each match while it runs. The import on the Settings page adds older matches
 and what only a replay knows. It uses your Dota friend ID to read your public matches from
 [OpenDota](https://www.opendota.com), and needs **Expose Public Match Data** turned on in
-Dota's options. It runs in the background, and so does the download of hero results.
+Dota's options. The long number that Steam shows for your account works too. The import runs in the
+background, and so does the download of hero results. **Stop** ends either one, and the matches read
+so far are kept.
 
 Each run lists your last 100 matches, reads up to 30 of them in detail, and asks OpenDota
 to read up to 5 recent replays it has not read yet. Run it again to add more.
@@ -159,7 +175,8 @@ and the Settings page says what Dota sent in the last hero selection. dota-pt ca
 The roles of the enemies are guessed together, from the lanes each hero is seen in. The one in
 your lane weighs in the reasons, so correct a role when you know better.
 
-Save a list of heroes for each role under **Your heroes** on the Settings page. The percentage
+Save a list of heroes for each role with **Change your heroes** on this page, or under **Your heroes**
+on the Settings page. The percentage
 compares your heroes with each other, from the four things below. It does not predict the match:
 how strong the other picks are on their own is left out, because it is the same for each of your
 heroes.
@@ -223,7 +240,7 @@ A death is flagged when you were alone, well past the river, and your team had n
 the spot. dota-pt records that from your own minimap while you play, and never shows it
 during the match. For deaths it did not record, it only checks that no teammate was fighting
 at the time. A death that you mark as not a mistake no longer counts in the review. When you mark
-most deaths of one kind that way, that kind is hidden.
+most deaths of one kind that way, that kind is hidden. You can clear an answer again.
 
 The table after each power rune shows only for roles that have a plan in `plan.toml`.
 
@@ -240,10 +257,14 @@ The top of the Settings page says what Dota sends:
 | Overlay | Settings page | Meaning |
 |---|---|---|
 | `Waiting for Dota` | `Dota has not sent anything ...` | Dota is not sending. Recheck the steps shown there |
+| `Waiting for Dota` | `Dota has stopped sending updates ...` | Dota was closed, or it stopped sending |
 | `Waiting for Dota` | `Rejected an update: ...` | Dota is sending, but the app refused it for the reason shown |
 | No `CS` or `GPM` | `No last hits, GPM or XPM: ...` | The rest of that line says why, such as watching a match |
 | `No match` | `Receiving updates from Dota: ...` | Connected, but no match is running |
 | `Picking heroes` | `Receiving updates from Dota: hero selection` | The timers start with the match. The draft helper shows here instead when it is on and has hero results |
+
+Outside a match, the overlay goes away 20 seconds after its text last changed, and comes back when
+it changes again.
 
 ## When it does not start
 

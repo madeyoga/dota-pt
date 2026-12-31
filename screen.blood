@@ -101,11 +101,11 @@ const BATCH: u64 = 32
 
 /// Downloads the portrait of every hero and keeps its cells and a small copy. A portrait that
 /// cannot be read leaves the one from before in place.
-pub fn update_portraits(dir: str) needs { std.sys.Fs, std.sys.Stdio, Web } fails { ImportFailed, std.sys.IoError } {
+pub fn update_portraits(dir: str) needs { std.sys.Fs, Teller, Web } fails { ImportFailed, std.sys.IoError } {
     let names: Vec<str> = []
     // The names become part of a web address and of a file name.
     for h in load_heroes(std.path.join(dir, "heroes.json")).heroes { if is_plain(h.name) { names.push(h.name.clone()) } }
-    if names.is_empty() { fail ImportFailed { why: "the hero results have to be downloaded first" } }
+    if names.is_empty() { fail ImportFailed { why: "The hero results have to be downloaded first." } }
     let path = std.path.join(dir, "portraits.json")
     let all = load_portraits(path)
     let faces = load_faces(dir)
@@ -114,7 +114,7 @@ pub fn update_portraits(dir: str) needs { std.sys.Fs, std.sys.Stdio, Web } fails
     let (from, got) = (0u64, 0u64)
     while from < names.len() {
         let some: Vec<str> = names.view_of()[from..std.num.min(from + BATCH, names.len())].to_vec()
-        say("  $from of ${names.len()} portraits")
+        Teller.tell("Downloading hero portraits: $from of ${names.len()}", from.to_i64(), names.len().to_i64())
         Web.portraits(some, folder)?
         for name in some {
             let file = std.path.join(folder, "$name.png")

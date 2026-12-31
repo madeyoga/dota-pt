@@ -122,7 +122,8 @@ pub fn review(p: Plan, older: [MatchRecord], r: MatchRecord, hidden: [str], fine
         if topics.len() < 3 && !topics.contains(f.topic) {
             topics.push(f.topic)
             out.work.push(f.aim.clone())
-        } else {
+        } else if f.topic != .LastHits {
+            // The timeline shows every last-hit goal already.
             out.rest.push(f.text.clone())
         }
     }
@@ -240,20 +241,21 @@ priv fn moments(r: MatchRecord, hidden: [str], fine: [i64]) -> Vec<Moment> {
     picked.truncate(3)
     picked.sort_by { a, b => a.at.cmp(b.at) }
     let out: Vec<Moment> = []
-    for d in picked { out.push(Moment { at: d.at, kind: d.kind() ?? "", facts: d.describe(), fine: fine.find_index { at => at == d.at } is .Some(_) }) }
+    for d in picked { out.push(Moment { at: d.at, kind: d.kind() ?? "", facts: d.describe(r.hero), fine: fine.find_index { at => at == d.at } is .Some(_) }) }
     out
 }
 
-priv fn Death.describe(d: Death) -> Vec<str> {
+/// `hero` is the player's own, whose name each ability starts with in Dota's files.
+priv fn Death.describe(d: Death, hero: str) -> Vec<str> {
     let out: Vec<str> = []
     if !d.killer.is_empty() { out.push("Killed by ${killer_label(d.killer)}") }
-    if d.allies is .Some(near) { out.push(if near == 0 { "No teammate within ${NEAR.to_i64()} units" } else { "$near teammates within ${NEAR.to_i64()} units" }) }
-    if d.past_river is .Some(far) { out.push(if far >= 0 { "$far units past the river" } else { "${-far} units on your side of the river" }) }
+    if d.allies is .Some(near) { out.push(if near == 0 { "No teammate within ${grouped(NEAR.to_i64())} units" } else { "$near ${if near == 1 { "teammate" } else { "teammates" }} within ${grouped(NEAR.to_i64())} units" }) }
+    if d.past_river is .Some(far) { out.push(if far >= 0 { "${grouped(far)} units past the river" } else { "${grouped(-far)} units on your side of the river" }) }
     if d.seen is .Some(seen) { out.push(if seen { "Your team could see the spot" } else { "Your team had no vision there" }) }
     if d.past_river is .None && d.quiet is .Some(true) { out.push("No teammate got a kill, an assist or died within 15 seconds. Your position was not recorded") }
-    if d.gold is .Some(gold) { out.push("$gold gold in hand") }
-    if d.ready.len() > 0 { out.push("Off cooldown: ${std.text.join(d.ready.map { a => item_label(a) }, ", ")}") }
-    if d.lasted is .Some(s) { out.push("$s seconds dead") }
+    if d.gold is .Some(gold) { out.push("${grouped(gold)} gold in hand") }
+    if d.ready.len() > 0 { out.push("Off cooldown: ${std.text.join(d.ready.map { a => item_label(a.replace("${hero}_", "")) }, ", ")}") }
+    if d.lasted is .Some(s) { out.push("Dead for $s seconds") }
     out
 }
 

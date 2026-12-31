@@ -4,6 +4,23 @@ namespace dota_pt
 @derive(Copy, Eq, Show)
 pub enum Job { Import, Heroes, Portraits }
 
+/// How the download that runs or ran last is going.
+@derive(Eq)
+pub struct Progress {
+    job: Job = .Import
+    /// Asked for or running.
+    busy: bool = false
+    /// What it last said.
+    line: str = ""
+    /// How far it is, out of `all`, or 0 of 0 when that is not known.
+    done: i64 = 0
+    all: i64 = 0
+    /// It ended because of a problem, which `line` names.
+    failed: bool = false
+    /// The player stopped it. A request that is under way still has to end.
+    halted: bool = false
+}
+
 pub struct Jobs {
     /// Asked for but not started.
     want: Option<Job> = .None
@@ -11,36 +28,35 @@ pub struct Jobs {
     friend_id: i64 = 0
     /// Whether hero results come with portraits.
     portraits: bool = false
-    busy: bool = false
-    /// The one that runs or ran last.
-    job: Job = .Import
-    /// The last line about the job, for the window.
-    line: str = ""
+    now: Progress = Progress {}
     /// Goes up when a job ends, so that the window reads the files again.
     ended: u64 = 0
     /// The app is closing: start nothing new and make no more requests.
     stop: bool = false
 }
 
-fn say(line: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(line) }
+/// Tells the player how a download is going.
+pub service Teller { fn tell(line: str, done: i64, all: i64) }
 
-/// Shows what a job says in the window.
-layer JobLines(move jobs: std.sync.Shared<std.sync.Mutex<Jobs>>): std.sys.Stdio {
-    fn read_in(mut _into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } { 0 }
-    fn write_out(_b: [u8]) fails { std.sys.IoError } {}
-    fn write_err_bytes(_b: [u8]) fails { std.sys.IoError } {}
-    fn eprintln(s: str) { std.sync.Shared.with_mutex(jobs, { mut j => j.line = s.trim().clone() }) }
-    fn is_tty(_fd: i32) -> bool { false }
+fn say(line: str) needs { Teller } { Teller.tell(line, 0, 0) }
+
+/// Shows in the window what a job says.
+layer JobLines(move jobs: std.sync.Shared<std.sync.Mutex<Jobs>>): Teller {
+    fn tell(line: str, done: i64, all: i64) { std.sync.Shared.with_mutex(jobs, { mut j => j.now.line = line.clone(); j.now.done = done; j.now.all = all }) }
 }
 
-/// Makes every request fail once the app is closing, so that quitting waits for one at most.
+/// Why a job ended when nothing went wrong.
+const HALTED: str = "halted"
+
+/// Makes every request fail once the player stopped the job or the app is closing, so that both
+/// wait for one request at most.
 priv layer UntilStop(move jobs: std.sync.Shared<std.sync.Mutex<Jobs>>): Web needs { Web } {
     fn send(path: str, method: str) -> str fails { ImportFailed } {
-        if std.sync.Shared.with_mutex(jobs, { j => j.stop }) { fail ImportFailed { why: "dota-pt is closing" } }
+        if std.sync.Shared.with_mutex(jobs, { j => j.stop || j.now.halted }) { fail ImportFailed { why: HALTED } }
         Web.send(path, method)?
     }
     fn portraits(names: [str], folder: str) fails { ImportFailed } {
-        if std.sync.Shared.with_mutex(jobs, { j => j.stop }) { fail ImportFailed { why: "dota-pt is closing" } }
+        if std.sync.Shared.with_mutex(jobs, { j => j.stop || j.now.halted }) { fail ImportFailed { why: HALTED } }
         Web.portraits(names, folder)?
     }
 }
@@ -51,7 +67,6 @@ pub fn run_jobs(jobs: std.sync.Shared<std.sync.Mutex<Jobs>>, dir: str) needs { s
         let (stop, next, friend_id, portraits) = std.sync.Shared.with_mutex(jobs, { mut j =>
             let next = j.want
             j.want = .None
-            if next is .Some(job) { j.busy = true; j.job = job; j.line = "Starting..." }
             (j.stop, next, j.friend_id, j.portraits)
         })
         if stop { return }
@@ -64,7 +79,6 @@ pub fn run_jobs(jobs: std.sync.Shared<std.sync.Mutex<Jobs>>, dir: str) needs { s
                 match job {
                     .Import => import_matches(friend_id, std.path.join(dir, "matches"), std.path.join(dir, "patches.json"))?
                     .Heroes => {
-                        say("Downloading hero results. This takes about a minute.")
                         update_heroes(std.path.join(dir, "heroes.json"), friend_id)?
                         if portraits { update_portraits(dir)? }
                         say("Hero results are up to date.")
@@ -74,12 +88,15 @@ pub fn run_jobs(jobs: std.sync.Shared<std.sync.Mutex<Jobs>>, dir: str) needs { s
             }
             Option<str>.None
         } catch {
-            ImportFailed { why } => .Some("Stopped: $why.")
-            std.sys.IoError { path, kind } => .Some("Stopped: $kind: $path")
+            ImportFailed { why } => .Some(why.clone())
+            std.sys.IoError { path, kind } => .Some("$path could not be saved or read ($kind).")
         }
         std.sync.Shared.with_mutex(jobs, { mut j =>
-            if failed is .Some(line) { j.line = line.clone() }
-            j.busy = false
+            if failed is .Some(why) {
+                j.now.failed = why != HALTED
+                j.now.line = if why == HALTED { "Stopped.${if job is .Import { " The matches read so far are kept." } else { "" }}" } else { "The download stopped. $why" }
+            }
+            j.now.busy = false
             j.ended = j.ended + 1
         })
     }
