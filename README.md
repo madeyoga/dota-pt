@@ -115,7 +115,7 @@ Games without a match ID, such as local bot games, and custom games are not save
 
 ## The window
 
-Double-click the clock icon next to the Windows clock. Windows may keep a new icon behind
+Double-click the clock icon next to the Windows clock. After a match, the window opens on its review. Windows may keep a new icon behind
 the `^` arrow; drag it out to keep it in view. Right-click the icon to go to one page, hide
 the match overlay or quit. The window and the overlay are one app, and closing the window leaves
 the overlay running. Starting `dota-pt.exe` again also opens the window.
@@ -131,7 +131,7 @@ The right end of the top row says what Dota is up to and how a download is going
 Settings.
 
 **Move them** on the Settings page shows where both overlays go, and you drag them to
-another place.
+another place. **Use the standard places** puts them back.
 
 ### Keyboard
 
@@ -175,11 +175,10 @@ and the Settings page says what Dota sent in the last hero selection. dota-pt ca
 The roles of the enemies are guessed together, from the lanes each hero is seen in. The one in
 your lane weighs in the reasons, so correct a role when you know better.
 
-Save a list of heroes for each role with **Change your heroes** on this page, or under **Your heroes**
-on the Settings page. The percentage
-compares your heroes with each other, from the four things below. It does not predict the match:
-how strong the other picks are on their own is left out, because it is the same for each of your
-heroes.
+Save a list of heroes for each role with **Change your heroes** on this page, or under
+**Your heroes** on the Settings page. The percentage compares your heroes with each other, from the
+four things below. It does not predict the match: how strong the other picks are on their own is
+left out, because it is the same for each of your heroes.
 
 - Win rates at the rank you choose, from public matches. Divine and Immortal count as one.
 - Matchups: how much more or less often the hero wins against each enemy than the strength of
@@ -258,7 +257,7 @@ The top of the Settings page says what Dota sends:
 |---|---|---|
 | `Waiting for Dota` | `Dota has not sent anything ...` | Dota is not sending. Recheck the steps shown there |
 | `Waiting for Dota` | `Dota has stopped sending updates ...` | Dota was closed, or it stopped sending |
-| `Waiting for Dota` | `Rejected an update: ...` | Dota is sending, but the app refused it for the reason shown |
+| `Waiting for Dota` | `Refused an update ...` | Dota is sending, but the app refused it for the reason shown |
 | No `CS` or `GPM` | `No last hits, GPM or XPM: ...` | The rest of that line says why, such as watching a match |
 | `No match` | `Receiving updates from Dota: ...` | Connected, but no match is running |
 | `Picking heroes` | `Receiving updates from Dota: hero selection` | The timers start with the match. The draft helper shows here instead when it is on and has hero results |

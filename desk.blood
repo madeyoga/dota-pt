@@ -78,12 +78,14 @@ pub enum Act {
     ReadScreen(bool)
     /// Lets the player drag the overlays, or puts them down.
     Move(bool)
+    /// Puts both overlays back where they are without the player moving them.
+    StandardPlaces
     Quit
 }
 
 /// What the window asks of the rest of the app.
 @derive(Copy)
-pub enum Wish { Nothing, CheckSetup, Start(Job), StopJob, ToggleOverlay, UseRole(Option<Role>), UseFolder, WriteGsi, RemoveGsi, Record(bool), OpenFolder, Reload, ShowHelper(bool), ReadScreen(bool), Move(bool), Quit }
+pub enum Wish { Nothing, CheckSetup, Start(Job), StopJob, ToggleOverlay, UseRole(Option<Role>), UseFolder, WriteGsi, RemoveGsi, Record(bool), OpenFolder, Reload, ShowHelper(bool), ReadScreen(bool), Move(bool), StandardPlaces, Quit }
 
 const LIMITS: [u64; 4] = [10, 30, 100, 0]
 const MINUTES: [i64; 4] = [5, 10, 15, 20]
@@ -209,6 +211,8 @@ pub struct Desk {
     dota_line: str = ""
     dota_now: str = ""
     connected: bool = false
+    /// Why the match or the recording could not be saved, or empty.
+    trouble: str = ""
     download: Progress = Progress {}
     /// Said after timers.toml and plan.toml were read again, or empty.
     reloaded: str = ""
@@ -223,6 +227,9 @@ pub fn Desk.show(mut d: Desk, page: Page) needs { std.sys.Clock, std.sys.Fs } {
     if !d.loaded { d.wake() }
     d.build()
 }
+
+/// Whether the newest review is about this match.
+pub fn Desk.newest_is(d: Desk, id: str) -> bool { !id.is_empty() && !d.data.reviews.is_empty() && d.data.reviews[0].id == id }
 
 /// Reads the files and chooses what to show first.
 priv fn Desk.wake(mut d: Desk) needs { std.sys.Clock, std.sys.Fs } {
@@ -305,7 +312,7 @@ pub fn Desk.close(mut d: Desk) needs { std.sys.Fs } {
     d = Desk {
         dir: d.dir.clone(), usual: d.usual, friend_typed: d.friend_typed.clone(), accounts: d.accounts.clone(), overlay: d.overlay
         port_note: d.port_note.clone(), role_asked: d.role_asked, recording: d.recording.clone()
-        dota_line: d.dota_line.clone(), dota_now: d.dota_now.clone(), connected: d.connected, download: d.download.clone(), rev: d.rev + 1
+        dota_line: d.dota_line.clone(), dota_now: d.dota_now.clone(), connected: d.connected, trouble: d.trouble.clone(), download: d.download.clone(), rev: d.rev + 1
         filter: d.filter.clone(), filtered: d.filtered, minute: d.minute
         helper: d.helper, read_screen: d.read_screen, live: d.live.clone(), followed: d.live.sent.len(), eyed: d.live.seen.map { s => s.name.clone() }
     }
@@ -314,12 +321,10 @@ pub fn Desk.close(mut d: Desk) needs { std.sys.Fs } {
 /// Reads the files again, such as after an import.
 pub fn Desk.load(mut d: Desk) needs { std.sys.Clock, std.sys.Fs } {
     let shown = if d.review < d.data.reviews.len() { d.data.reviews[d.review].id.clone() } else { "" }
-    d.save_notes()
     d.error = ""
-    try { d.data = page_data(d.dir)? } catch {
-        BadSettings { why } => { d.error = why.clone() }
-        std.sys.IoError { path, kind } => { d.error = "$path could not be read ($kind). Close other programs that use it, then open this window again." }
-    }
+    d.save_notes()
+    d.data = page_data(d.dir, d.data.plan)
+    if !d.data.trouble.is_empty() { d.error = d.data.trouble.clone() }
     d.data.heroes.heroes.sort_by { a, b => a.label.cmp(b.label) }
     d.heroes_due = !d.data.heroes.is_fresh(std.sys.Clock.wall().ns / 1_000_000_000)
     let used = d.read_screen || d.helper
@@ -709,6 +714,7 @@ pub fn Desk.act(mut d: Desk, a: Act, now: u64) -> Wish needs { std.sys.Fs } {
         .Reload => wish = .Reload
         .ShowHelper(on) => { d.helper = on; wish = .ShowHelper(on) }
         .ReadScreen(on) => wish = .ReadScreen(on)
+        .StandardPlaces => wish = .StandardPlaces
         .Move(on) => { d.moving = on; d.grid = false; wish = .Move(on) }
         .Quit => wish = .Quit
     }

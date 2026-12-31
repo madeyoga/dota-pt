@@ -37,6 +37,8 @@ struct App {
     grip_y: f32 = 0.0
     /// The text shown when pointing at the tray icon.
     tip: str = ""
+    /// The match that ended since the window was last open.
+    played: str = ""
     /// How many refreshes the overlay has had nothing new to say outside a match.
     idle: u64 = 0
     /// The control that had the keyboard at the last look.
@@ -233,7 +235,7 @@ fn refresh(mut a: App, feed: std.sync.Shared<std.sync.Mutex<Feed>>, jobs: std.sy
     let was_picking = a.hud.picking
     let (was, said) = (a.hud.status, a.hud.says())
     a.shown = if a.desk.open { a.shown + 1 } else { 0 }
-    let (line, open, draft) = std.sync.Shared.with_mutex(feed, { mut f =>
+    let (line, trouble, open, draft, played) = std.sync.Shared.with_mutex(feed, { mut f =>
         a.hud.status = f.state.status(now)
         if a.hud.hero != f.state.hero { a.hud.hero = f.state.hero.clone() }
         a.hud.last_hits = f.state.last_hits
@@ -242,16 +244,17 @@ fn refresh(mut a: App, feed: std.sync.Shared<std.sync.Mutex<Feed>>, jobs: std.sy
         let open = f.open
         f.open = false
         a.hud.picking = f.state.draft.picking
-        let lines: Vec<str> = [f.line.clone(), f.state.draft.said(), f.trouble.clone()]
+        let lines: Vec<str> = [f.line.clone(), f.state.draft.said()]
         lines.retain { x => !x.is_empty() }
-        (std.text.join(lines, "\n"), open, if f.state.draft == a.desk.live { Option<Draft>.None } else { Option<Draft>.Some(f.state.draft.clone()) })
+        (std.text.join(lines, "\n"), f.trouble.clone(), open, if f.state.draft == a.desk.live { Option<Draft>.None } else { Option<Draft>.Some(f.state.draft.clone()) }, f.record.id.clone())
     })
     if draft is .Some(live) { a.desk.follow(live) }
     let says = a.hud.says()
     a.idle = if says == said && a.hud.status is .NoData | .NoMatch { a.idle + 1 } else { 0 }
     let (download, ended) = std.sync.Shared.with_mutex(jobs, { j => (j.now.clone(), j.ended) })
-    if a.desk.dota_line != line || a.desk.dota_now != says || a.desk.download != download {
+    if a.desk.dota_line != line || a.desk.trouble != trouble || a.desk.dota_now != says || a.desk.download != download {
         a.desk.dota_line = move line
+        a.desk.trouble = move trouble
         a.desk.dota_now = says.clone()
         a.desk.connected = a.hud.status is .NoMatch | .Playing(_)
         a.desk.download = move download
@@ -264,6 +267,7 @@ fn refresh(mut a: App, feed: std.sync.Shared<std.sync.Mutex<Feed>>, jobs: std.sy
     }
     // A match that just ended belongs in the history.
     if a.desk.open && was is .Playing(_) && a.hud.status is .NoMatch { a.desk.load(); a.desk.build() }
+    if was is .Playing(_) && !(a.hud.status is .Playing(_)) { a.played = move played }
     let tip = "dota-pt: $says"
     if tip != a.tip { TraySys.tip(tip); a.tip = move tip }
     a.desk.tick(now)
@@ -411,10 +415,12 @@ fn save(mut a: App) needs { std.sys.Fs } {
     if saved is .None { a.desk.error = "The change works until you quit, but it could not be saved in ${a.config}. Check that the file can be written to." }
 }
 
-/// Opens the window without a page in mind: the comparison while heroes are being picked.
+/// Opens the window without a page in mind: the comparison while heroes are being picked, and after
+/// a match its review.
 fn show_any(mut a: App) needs { std.sys.Clock, std.sys.Fs, TraySys } {
-    let page = if a.hud.picking { Page.Heroes } else if a.desk.open { a.desk.page } else { Page.History }
+    let (page, played) = (if a.hud.picking { Page.Heroes } else if a.desk.open { a.desk.page } else { Page.History }, a.played.clone())
     show(mut a, page)
+    if page is .History && a.desk.newest_is(played) { a.desk.show(.Review) }
 }
 
 /// Opens the window on a page, or brings the open one to the front.
@@ -422,6 +428,7 @@ fn show(mut a: App, page: Page) needs { std.sys.Clock, std.sys.Fs, TraySys } {
     a.desk.setup = check_setup(a.settings, a.steam)
     if a.desk.open { TraySys.raise() }
     a.desk.show(page)
+    a.played = ""
 }
 
 fn toggle_overlay(mut a: App) needs { TraySys } {
@@ -454,7 +461,7 @@ fn reload(mut a: App, feed: std.sync.Shared<std.sync.Mutex<Feed>>) needs { std.s
         a.desk.load()
         a.desk.build()
         a.desk.reloaded = "Both files are in use now."
-        ""
+        a.desk.error.clone()
     } catch {
         BadSettings { why } => "Nothing was changed. $why"
         std.sys.IoError { path, kind } => "Nothing was changed. $path could not be read ($kind)."
@@ -485,6 +492,16 @@ fn grant(mut a: App, wish: Wish, feed: std.sync.Shared<std.sync.Mutex<Feed>>, jo
         .Reload => reload(mut a, feed)
         .ShowHelper(on) => a.settings.helper = on
         .Move(on) => if on { place_helper(mut a) }
+        .StandardPlaces => {
+            let usual = Settings { token: "" }
+            a.settings.x = usual.x
+            a.settings.y = usual.y
+            a.settings.helper_at = .None
+            a.hud.x = usual.x
+            a.hud.y = usual.y
+            place_helper(mut a)
+            save(mut a)
+        }
         .ReadScreen(on) => {
             a.settings.read_screen = on
             a.desk.read_screen = on
@@ -607,7 +624,8 @@ fn start() needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.
         timers: parse_timers(load_or_create(std.path.join(dir, "timers.toml"), DEFAULT_TIMERS)?)?
         plan: parse_plan(load_or_create(std.path.join(dir, "plan.toml"), DEFAULT_PLAN)?)?
         usual: settings.role
-        records: load_records(std.path.join(dir, "matches"))?
+        // The window says when they cannot be read. The timers work without them.
+        records: load_records(std.path.join(dir, "matches")) catch { std.sys.IoError { .. } => [] }
         width: 0.0
         size: ui.Size.new(0.0, 0.0)
         x: settings.x
@@ -639,7 +657,7 @@ pub fn main() -> u8 {
                 "Bad settings: $why\n\nYour files are in ${std.path.parent(config ?? "") ?? ""}"
             }
             std.os.Errno { code } => "Could not create a token (error $code)."
-            std.sys.IoError { path, kind } => "$kind: $path"
+            std.sys.IoError { path, kind } => "$path could not be read or written ($kind). Close other programs that use it, then start dota-pt again."
         }
         TraySys.alert(std.bytes.of_str("dota-pt cannot run.\n\n$why").view_of())
         1

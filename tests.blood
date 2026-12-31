@@ -1100,6 +1100,18 @@ test "stops a download between two requests" {
     assert !now.busy && !now.failed && now.line == "Stopped."
 }
 
+test "shows what it can read when a file is damaged" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        save_record("/d/matches", MatchRecord { id: "7", hero: "lina", role: "mid", start: 100, falls: [Death { at: 1300, quiet: .Some(true) }] })?
+        let d = Desk { dir: "/d", usual: .Some(.Mid) }
+        d.load()
+        assert d.error == "" && !d.data.plan.goals.is_empty()
+        write_whole("/d/plan.toml", "[[goals")?
+        d.load()
+        assert !d.error.is_empty() && !d.data.plan.goals.is_empty() && d.data.reviews.len() == 1
+    }
+}
+
 test "keeps the review that is open when an import adds a newer match" {
     provide { std.sys.MemFs, std.sys.Clock.Test } {
         save_record("/d/matches", MatchRecord { id: "7", hero: "lina", role: "mid", start: 100, falls: [Death { at: 1300, quiet: .Some(true) }] })?
@@ -1117,6 +1129,8 @@ test "keeps the review that is open when an import adds a newer match" {
 }
 
 test "goes from a place in the graph to a match" {
+    // The lines leave room for every value and start near the lowest one.
+    assert scale(40, 64) == (40, 10, 70) && scale(52, 52) == (50, 5, 55) && scale(0, 3) == (0, 5, 5) && scale(50, 50) == (50, 5, 55) && scale(12, 410) == (0, 100, 500)
     assert nearest(CHART_LEFT, 3, 100.0) == Option<u64>.Some(0) && nearest(CHART_LEFT + 149.0, 3, 100.0) == Option<u64>.Some(1) && nearest(CHART_LEFT + 151.0, 3, 100.0) == Option<u64>.Some(2)
     assert nearest(CHART_LEFT + 260.0, 3, 100.0) is .None && nearest(CHART_LEFT - 60.0, 3, 100.0) is .None && nearest(500.0, 1, 100.0) == Option<u64>.Some(0)
 }

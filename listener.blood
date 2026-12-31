@@ -30,6 +30,7 @@ pub struct Feed {
 
 /// Said while updates arrive, with what the last one was about.
 pub const RECEIVING: str = "Receiving updates from Dota"
+const REFUSED: str = "Refused an update"
 
 /// Answers Dota's updates and other starts of dota-pt, ignoring any that lack the token. Saves
 /// matches in `matches`.
@@ -49,13 +50,13 @@ pub layer Gsi(move feed: std.sync.Shared<std.sync.Mutex<Feed>>, move token: str,
         }
         let update = std.json.decode<Update>(body) catch {
             std.json.Bad { .. } => {
-                report(feed, "Rejected an update: unreadable")
+                report(feed, "$REFUSED that could not be read. If this stays, restart Dota.")
                 return http.Response.empty(400)
             }
         }
         let sent = if update.auth is .Some(a) { a.token.clone() } else { "" }
         if sent != token {
-            report(feed, "Rejected an update: wrong token. Restart Dota so it reads the current GSI file")
+            report(feed, "$REFUSED with an old token. Restart Dota, so that it reads the current setup file.")
             return http.Response.empty(401)
         }
         let now = std.sys.Clock.now()
@@ -97,7 +98,7 @@ priv fn save_match(feed: std.sync.Shared<std.sync.Mutex<Feed>>, dir: str, u: Upd
     let trouble: Option<str> = .None
     if record.observe(u, last_clock) || died {
         let saved: Option<()> = try save_record(dir, record)
-        trouble = .Some(if saved is .None { "Could not save this match in $dir" } else { "" })
+        trouble = .Some(if saved is .None { "This match could not be saved in $dir. Check that the folder can be written to." } else { "" })
     }
     std.sync.Shared.with_mutex(feed, { mut f =>
         f.record = record.clone()
@@ -116,7 +117,7 @@ priv fn record_raw(feed: std.sync.Shared<std.sync.Mutex<Feed>>, body: str, token
     })
     if path.is_empty() { return }
     let saved: Option<()> = try append_line(path, body.replace(token, "hidden"))
-    std.sync.Shared.with_mutex(feed, { mut f => f.trouble = if saved is .None { "Could not save the recording: $path" } else { "" } })
+    std.sync.Shared.with_mutex(feed, { mut f => f.trouble = if saved is .None { "The recording could not be saved in $path. Check that the folder can be written to." } else { "" } })
 }
 
 /// Why an update cannot fill the last hits, GPM and XPM lines, for the window. Empty when it can,

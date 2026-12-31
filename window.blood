@@ -299,7 +299,8 @@ priv fn now_part(d: Desk, mut v: ui.View<Msg>) {
         let now = d.download
         if now.busy { state(mut v, "download", if now.all > 0 { "Downloading, ${percent(now.done.to_f64() / now.all.to_f64())}" } else { "Downloading" }, series(), true) }
         let ready = d.setup.folders.len() == 1 && d.setup.file is .Ready
-        if ready { state(mut v, "dota", if d.dota_now == "No match" { "Connected to Dota" } else { d.dota_now }, if d.connected { ink() } else { dim() }, d.connected) } else { state(mut v, "dota", "Set up Dota", amber(), true) }
+        if ready && !d.trouble.is_empty() { state(mut v, "trouble", "Not saved", amber(), true) }
+        if ready && d.dota_line.starts_with(REFUSED) { state(mut v, "dota", "Update refused", amber(), true) } else if ready { state(mut v, "dota", if d.dota_now == "No match" { "Connected to Dota" } else { d.dota_now }, if d.connected { ink() } else { dim() }, d.connected) } else { state(mut v, "dota", "Set up Dota", amber(), true) }
     }
 }
 
@@ -416,11 +417,23 @@ fn lead(mut v: ui.View<Msg>, key: str, text: str) {
     v.describe_heading()
 }
 
-const CHART_HIGH: f32 = 220.0
+const CHART_HIGH: f32 = 206.0
 const CHART_LEFT: f32 = 36.0
 const CHART_RIGHT: f32 = 96.0
 const CHART_TOP: f32 = 10.0
-const CHART_LOW: f32 = 24.0
+const CHART_LOW: f32 = 10.0
+
+/// The lowest line of the graph, the step between two lines and the highest one. It starts near the
+/// lowest value, because a few last hits more or less are what the graph is about.
+pub fn scale(least: i64, most: i64) -> (i64, i64, i64) {
+    let step: i64 = 200
+    for s in [100i64, 50, 25, 20, 10, 5] { if most - least <= s * 4 { step = s } }
+    let base = least / step * step
+    (base, step, std.num.max((most + step - 1) / step * step, base + step))
+}
+
+/// How far down a value is in the graph.
+priv fn level_of(value: f32, base: i64, top: i64) -> f32 { CHART_TOP + (CHART_HIGH - CHART_TOP - CHART_LOW) * (1.0 - (value - base.to_f32()) / (top - base).to_f32()) }
 
 /// Last hits per match against the goal, or against their average without one. Pointing at a match
 /// names it in the line above.
@@ -432,12 +445,10 @@ fn chart(d: Desk, width: f32, mut v: ui.View<Msg>) {
             words(mut v, "note", "No match here has this number yet.", 13.0, dim())
             return
         }
-        let (most, total) = (10i64, 0i64)
-        for p in d.points { most = std.num.max(most, p.last_hits); total = total + p.last_hits }
-        if d.goal is .Some(g) { most = std.num.max(most, g) }
-        let step: i64 = 500
-        for s in [200i64, 100, 50, 25, 20, 10, 5] { if most <= s * 5 { step = s } }
-        let top = (most + step - 1) / step * step
+        let first = d.goal ?? d.points[0].last_hits
+        let (least, most, total) = (first, first, 0i64)
+        for p in d.points { least = std.num.min(least, p.last_hits); most = std.num.max(most, p.last_hits); total = total + p.last_hits }
+        let (base, step, top) = scale(least, most)
         let mean = total.to_f32() / n.to_f32()
         let average = std.text.fmt_f32_fixed(mean, 0)
         let (level, level_text) = if d.goal is .Some(g) { (g.to_f32(), "Goal $g") } else { (mean, "Average $average") }
@@ -448,17 +459,17 @@ fn chart(d: Desk, width: f32, mut v: ui.View<Msg>) {
         words(mut v, "note", if hot is .Some(i) { "${d.points[i].last_hits} last hits: ${d.points[i].text}${if d.points[i].review is .None { " (no review)" } else { "" }}" } else { "${if d.goal is .Some(g) { "Your goal for the next match is $g. " } else { "" }}${if n == d.picked.len() { "$n matches" } else { "$n of ${d.picked.len()} matches have this number" }}, oldest on the left.${if d.points.find_index({ p => p.review is .Some(_) }) is .Some(_) { " Click one to review it." } else { "" }}" }, 13.0, if hot is .Some(_) { ink() } else { dim() })
         let last = d.points[n - 1].last_hits
         let dots: Vec<ui.canvas.Pt> = []
-        for i in 0..n { dots.push(ui.canvas.Pt.new(CHART_LEFT + if n == 1 { inner / 2.0 } else { gap * i.to_f32() }, CHART_TOP + high * (1.0 - d.points[i].last_hits.to_f32() / top.to_f32()))) }
+        for i in 0..n { dots.push(ui.canvas.Pt.new(CHART_LEFT + if n == 1 { inner / 2.0 } else { gap * i.to_f32() }, level_of(d.points[i].last_hits.to_f32(), base, top))) }
         let ring = v.style(ui.Style { radius: 6.0, focus_for: v.scope_id().child("plot") })
         v.stack("plot", ui.Box { w: .Fixed(width), h: .Fixed(CHART_HIGH), style: ring }) { mut v =>
             v.canvas("lines", ui.Size.new(width, CHART_HIGH)) { mut c, _ =>
                 let right = CHART_LEFT + inner
-                for k in 0..top / step + 1 {
-                    let at = CHART_TOP + high * (1.0 - (k * step).to_f32() / top.to_f32())
+                for k in 0..(top - base) / step + 1 {
+                    let at = level_of((base + k * step).to_f32(), base, top)
                     c.line(ui.canvas.Pt.new(CHART_LEFT, at), ui.canvas.Pt.new(right, at), ui.canvas.StrokeStyle { width: 1.0, ink: rule() })
                 }
                 if hot is .Some(i) { c.line(ui.canvas.Pt.new(dots[i].x, CHART_TOP), ui.canvas.Pt.new(dots[i].x, CHART_TOP + high), ui.canvas.StrokeStyle { width: 1.0, ink: dim() }) }
-                let at = CHART_TOP + high * (1.0 - level / top.to_f32())
+                let at = level_of(level, base, top)
                 c.line(ui.canvas.Pt.new(CHART_LEFT, at), ui.canvas.Pt.new(right, at), ui.canvas.StrokeStyle { width: 1.5, ink: dim(), dash_period: 10.0, dash_duty: 0.6, caps: ui.CAP_DASH })
                 let stroke = ui.canvas.StrokeStyle { width: 2.0, ink: series(), caps: ui.CAP_ROUND }
                 for i in 1..n { c.line(dots[i - 1], dots[i], stroke) }
@@ -469,8 +480,8 @@ fn chart(d: Desk, width: f32, mut v: ui.View<Msg>) {
             }
             v.describe_image("Last hits at ${d.minute}:00 in $n matches. The table below has every number.")
             v.stack("labels", ui.Box { h: .Fill }) { mut v =>
-                for k in 0..top / step + 1 { place(mut v, k.to_u64(), "${k * step}", 0.0, CHART_TOP + high * (1.0 - (k * step).to_f32() / top.to_f32()) - 8.0, CHART_LEFT - 8.0, .Right) }
-                let (level_y, last_y) = (CHART_TOP + high * (1.0 - level / top.to_f32()) - 8.0, CHART_TOP + high * (1.0 - last.to_f32() / top.to_f32()) - 8.0)
+                for k in 0..(top - base) / step + 1 { place(mut v, k.to_u64(), "${base + k * step}", 0.0, level_of((base + k * step).to_f32(), base, top) - 8.0, CHART_LEFT - 8.0, .Right) }
+                let (level_y, last_y) = (level_of(level, base, top) - 8.0, level_of(last.to_f32(), base, top) - 8.0)
                 place(mut v, 100, level_text, CHART_LEFT + inner + 10.0, level_y, CHART_RIGHT - 10.0, .Left)
                 if std.f32.abs(level_y - last_y) > 16.0 { place(mut v, 101, "Latest $last", CHART_LEFT + inner + 10.0, last_y, CHART_RIGHT - 10.0, .Left) }
             }
@@ -843,7 +854,7 @@ fn picks_part(d: Desk, narrow: bool, mut v: ui.View<Msg>) {
             for i in names {
                 v.row(d.draft[i].name, ui.Box { gap: 8.0, h: .Fixed(32.0), align: .Center }) { mut v =>
                     v.col("hero", ui.Box { w: .Fill }) { mut v => words(mut v, "t", d.name(d.draft[i].name), 13.0, ink()) }
-                    choice(mut v, d, "role", "", .PickRole(i), 116.0)
+                    choice(mut v, d, "role", "", .PickRole(i), 124.0)
                     cross(mut v, "drop", "Remove ${d.name(d.draft[i].name)}", .DropPick(d.draft[i].name.clone()))
                 }
             }
@@ -929,7 +940,7 @@ fn compare_part(d: Desk, all: bool, pool: [str], width: f32, mut v: ui.View<Msg>
                         let chance = v.style(ui.Style { font: ui.Font.aligned(14.0, ui.FACE_MEDIUM, .Right), color: .Some(color) })
                         v.text_box("chance", percent(j.chance), .Fixed(columns[1].width), .Hug, chance)
                         if explained {
-                            reasons(mut v, "good", j.good)
+                            if j.good.is_empty() && j.bad.is_empty() && !j.taken { v.col("none", ui.Box {}) { mut v => words(mut v, "t", NO_REASON, 13.0, dim()) } } else { reasons(mut v, "good", j.good) }
                             reasons(mut v, "bad", j.bad)
                         }
                         if !below { v.col("own", ui.Box { w: .Fixed(columns[columns.len() - 1].width) }) { mut v => words(mut v, "t", own, 13.0, own_color) } }
@@ -1013,7 +1024,8 @@ fn dota_part(d: Desk, mut v: ui.View<Msg>) {
     if !d.port_note.is_empty() { v.text_box("port", d.port_note, .Fill, .Hug, warn) }
     // The last update stays in memory when Dota closes or stops sending.
     let said = if d.dota_now == WAITING { d.dota_line.replace(RECEIVING, "Dota has stopped sending updates. The last one was") } else { d.dota_line.clone() }
-    if !said.is_empty() { v.text_box("line", said, .Fill, .Hug, text) }
+    if !said.is_empty() { v.text_box("line", said, .Fill, .Hug, if said.starts_with(REFUSED) { warn } else { text }) }
+    if !d.trouble.is_empty() { v.text_box("trouble", d.trouble, .Fill, .Hug, warn) }
     if d.setup.folders.len() == 1 {
         if d.dota_line.is_empty() && d.setup.file is .Ready {
             v.text_box("nothing", "Dota has not sent anything since dota-pt started. If it is running:", .Fill, .Hug, text)
@@ -1082,12 +1094,15 @@ fn settings_page(d: Desk, mut v: ui.View<Msg>) {
             one_of(mut v, "roles", roles)
         }
         setting(mut v, "pool", false, "Your heroes", "The heroes you pick from in each role. The comparison and the draft helper rate these.") { mut v => pool_part(d, mut v) }
-        setting(mut v, "overlay", false, "Overlays", "The match overlay has the clock, timers and goals. Amber there is a timer about to end or a number behind its goal. The draft helper rates your heroes while heroes are picked.") { mut v =>
+        setting(mut v, "overlay", false, "Overlays", "The match overlay shows the clock, timers and your numbers next to their goals, such as 61 / 55. Amber is a timer about to end or a number behind its goal. The draft helper rates your heroes while heroes are picked.") { mut v =>
             toggle(mut v, "match", "Match overlay", d.overlay, .ToggleOverlay, .ToggleOverlay)
             toggle(mut v, "draft", "Draft helper", d.helper, .ShowHelper(true), .ShowHelper(false))
             if d.moving {
                 words(mut v, "how", "Drag each panel to its place, then click Done.", 14.0, amber())
-                button(mut v, "done", "Done", true, .Move(false))
+                v.row("end", ui.Box { gap: 8.0 }) { mut v =>
+                    button(mut v, "done", "Done", true, .Move(false))
+                    button(mut v, "reset", "Use the standard places", false, .StandardPlaces)
+                }
             } else { button(mut v, "move", "Move them", false, .Move(true)) }
         }
         setting(mut v, "screen", false, "Read the picks from the screen", "Fills in the picks from pictures of the top of Dota's window, taken only while heroes are picked. They stay on this computer.") { mut v => screen_part(d, mut v) }
