@@ -19,19 +19,20 @@ Blood's Windows support is experimental. You need:
 - Visual Studio Build Tools with the C++ workload and a Windows SDK
 - Blood 0.0.27, from its [installer](https://github.com/anomalyco/blood/blob/v0.0.27/docs/windows-bootstrap.md#install-it)
 
-```powershell
-blood test
-blood build -o dota-pt.exe
-```
+Then double-click `build.cmd`, or run `.\build.cmd` in any window. It finds the Visual Studio
+install that has the C++ tools, loads its settings and makes `dota-pt.exe`. To update, run
+`git pull` first.
 
 Quit dota-pt before you build it again: Windows does not replace a program that is running.
+
+To run Blood yourself, such as `blood test`, use a window with those settings loaded, as below.
 
 ### "clang failed without a verifiable depfile"
 
 Blood hides the compiler's own message here. One cause is having several Visual
 Studio versions: Clang picks the newest, even if that one lacks the C++ tools,
-and then finds no Windows headers. Load the settings of an install that has them,
-then build in the same window:
+and then finds no Windows headers. `build.cmd` takes care of that. To do it by hand, load the
+settings of an install that has them, then run Blood in the same window:
 
 ```powershell
 $vs = & "C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath

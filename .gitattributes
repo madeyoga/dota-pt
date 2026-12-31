@@ -1,0 +1,2 @@
+# cmd.exe needs these line ends.
+*.cmd text eol=crlf
