@@ -92,7 +92,7 @@ page. List a hero under `[heroes]` in `plan.toml` to always use one role for tha
 - **Game plan:** each phase in `plan.toml` belongs to a role and shows its points for a
   few seconds when it starts. The file comes with an example for mid.
 - **CS:** `96 / 119` means 96 last hits now, and 119 as the goal for this moment. Your number
-  is amber while behind.
+  is amber while behind, from 2:00 on.
 - **NW:** your net worth and the goal for this moment, such as `8.1k / 8.8k`.
 - **GPM** and **XPM:** your gold and experience per minute so far.
 
@@ -121,8 +121,8 @@ the overlay running. Starting `dota-pt.exe` again also opens the window.
 
 | Page | Shows |
 |---|---|
-| History | Last-hit trend, results per hero and role, and item times |
-| Review | What to work on after each match |
+| History | Last-hit trend, your matches with the times of big items, and results per hero and role |
+| Review | What to do better next time, after each match |
 | Heroes | Your heroes compared for the picks so far, and each hero's best and worst matchups and teammates |
 | Settings | Dota's setup and what it sends, your role and heroes, the overlays, reading the picks from the screen, imports, recording and your files |
 
@@ -169,7 +169,8 @@ heroes.
   both suggests. They come from recent ranked All Pick matches near your rank. OpenDota does not
   say who met in lane.
 - Teammates: the same for heroes on one team, from the same matches. A good teammate changes the
-  result less than a good matchup, so it counts for less.
+  result less than a good matchup, so it counts for less. When your team still has no disable or no
+  tanky hero, the page says so and marks the heroes that bring it.
 - Your own results, once you have 20 games on a hero in that role.
 
 With few games, a matchup or teammate is moved toward no effect. **Download hero results** gets
@@ -185,7 +186,7 @@ Settings page. You can hide it there without hiding the match overlay.
 
 **Add picks** opens all heroes below the strip, in the same groups as in Dota:
 
-- Click a hero to add an enemy, and right-click to add a teammate.
+- Click a hero to add an enemy, and right-click to add a teammate. Point at one to see its name.
 - Click a pick the same way again to remove it, or with the other button to change its side.
 - **Done** closes the heroes. They also close when the selection ends.
 
@@ -221,7 +222,8 @@ average on that hero. Power runes are checked for mid and Wisdom Shrines for sup
 A death is flagged when you were alone, well past the river, and your team had no vision of
 the spot. dota-pt records that from your own minimap while you play, and never shows it
 during the match. For deaths it did not record, it only checks that no teammate was fighting
-at the time. When you mark most deaths of one kind as not a mistake, that kind is hidden.
+at the time. A death that you mark as not a mistake no longer counts in the review. When you mark
+most deaths of one kind that way, that kind is hidden.
 
 The table after each power rune shows only for roles that have a plan in `plan.toml`.
 

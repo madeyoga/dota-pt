@@ -36,7 +36,7 @@ priv fn read_worth(body: str) -> Option<i64> fails { std.json.Bad } {
 }
 
 /// Zero for anything that has no price, such as neutral items.
-priv fn price(item: str) -> i64 {
+fn price(item: str) -> i64 {
     for entry in PRICES.split(" ") {
         let pair = std.text.split_once(entry, "=") catch { std.NotFound { .. } => continue }
         if pair.before == item { return std.num.parse_i64(pair.after) catch { std.Malformed { .. } | std.Overflow { .. } => 0 } }

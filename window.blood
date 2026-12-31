@@ -274,13 +274,13 @@ fn history_page(d: Desk, width: f32, mut v: ui.View<Msg>) {
     chart(d, width, mut v)
     // One role chosen above is the same in every row.
     let roles = d.filter.role.is_empty()
+    let count = d.picked.len()
+    section(mut v, "matches", "Matches", "$count ${if count == 1 { "match" } else { "matches" }}, newest first. CS is last hits.${if item_room(width, roles) < ITEM_WIDTH { "" } else { " Big items cost ${grouped(BIG_ITEM)} gold or more, with the time they were first carried." }}") { mut v => match_table(d, width, roles, mut v) }
     section(mut v, "heroes", "Heroes", "Averages use only the matches where the number is known.") { mut v =>
         let columns = [label("Hero", 170.0), label("Role", 100.0), figure("Games", 50.0), figure("Win rate", 60.0), figure("CS at 10:00", 80.0), figure("Deaths", 50.0), figure("Lane won / even / lost", 150.0)]
         let few = "Under $ENOUGH_GAMES games: not enough data to judge the hero"
         if roles { table(mut v, "table", d.rev, columns, d.by_hero, Split { at: d.enough_games, text: few }) } else { table(mut v, "table", d.rev, without(columns, 1), d.by_hero.map { r => without(r, 1) }, Split { at: d.enough_games, text: few }) }
     }
-    let count = d.picked.len()
-    section(mut v, "matches", "Matches", "$count ${if count == 1 { "match" } else { "matches" }}, newest first. CS is last hits. Items show when they were first bought or carried.") { mut v => match_table(d, width, roles, mut v) }
 }
 
 fn without<T: std.Clone>(all: [T], at: u64) -> Vec<T> {
@@ -289,27 +289,26 @@ fn without<T: std.Clone>(all: [T], at: u64) -> Vec<T> {
     out
 }
 
-/// The first part of a list in a sentence, as much as fits in one line of `width`.
-fn first_ones(text: str, width: f32) -> str {
-    // At 13 pt the items take about this much for each letter.
-    let most = (width / 6.4).to_u64()
-    if text.len() <= most { return text.clone() }
-    let out = ""
-    for part in std.text.split(text, ", ") {
-        if out.len() + part.len() + 7 > most { break }
-        out = if out.is_empty() { part.clone() } else { "$out, $part" }
-    }
-    if out.is_empty() { "…" } else { "$out, …" }
+const OPEN_WIDTH: f32 = 64.0
+/// Room for the longest item with its time. With less, the column is left out.
+const ITEM_WIDTH: f32 = 170.0
+
+priv fn match_columns(roles: bool) -> Vec<Column> {
+    let all = [label("Date", 85.0), label("Hero", 120.0), label("Role", 80.0), label("Result", 42.0), label("Lane", 36.0), figure("CS 5:00", 48.0), figure("10:00", 36.0), figure("15:00", 36.0), figure("20:00", 36.0), figure("Deaths", 44.0), wide("Big items"), label("", OPEN_WIDTH)]
+    if roles { without(all, 100) } else { without(all, 2) }
 }
 
-const OPEN_WIDTH: f32 = 64.0
+/// What the other columns leave for the items.
+priv fn item_room(width: f32, roles: bool) -> f32 {
+    let rest = width + COLUMN_GAP
+    for c in match_columns(roles) { rest = rest - c.width - COLUMN_GAP }
+    rest
+}
 
 /// One line for each match, with a button for its review.
 fn match_table(d: Desk, width: f32, roles: bool, mut v: ui.View<Msg>) {
-    let all = [label("Date", 85.0), label("Hero", 120.0), label("Role", 80.0), label("Result", 42.0), label("Lane", 36.0), figure("CS 5:00", 48.0), figure("10:00", 36.0), figure("15:00", 36.0), figure("20:00", 36.0), figure("Deaths", 44.0), wide("Items"), label("", OPEN_WIDTH)]
-    let columns = if roles { without(all, 100) } else { without(all, 2) }
-    let rest = width + COLUMN_GAP
-    for c in columns { rest = rest - c.width - COLUMN_GAP }
+    let (columns, rest) = (match_columns(roles), item_room(width, roles))
+    if rest < ITEM_WIDTH { let at = columns.len() - 2; columns[at] = wide("") }
     v.col_rev("table", d.rev, ui.Box {}) { mut v =>
         head(mut v, columns)
         for i in 0..d.by_match.len() {
@@ -318,7 +317,7 @@ fn match_table(d: Desk, width: f32, roles: bool, mut v: ui.View<Msg>) {
                 v.row("cells", ui.Box { gap: COLUMN_GAP, h: .Fixed(34.0), align: .Center }) { mut v =>
                     let row = if roles { without(d.by_match[i], 100) } else { without(d.by_match[i], 2) }
                     let last = row.len() - 1
-                    row[last] = first_ones(row[last], rest)
+                    row[last] = if rest < ITEM_WIDTH { "" } else { short_list(row[last].split(", "), rest, " more") }
                     cells(mut v, columns, row, 13.0, ink())
                     v.col("open", ui.Box { w: .Fixed(OPEN_WIDTH), align: .End }) { mut v =>
                         let id = d.data.records[d.picked[i]].id.clone()
@@ -482,7 +481,7 @@ fn review_page(d: Desk, width: f32, mut v: ui.View<Msg>) {
     if m.facts is .Some(f) {
         damage_part(f.damage, mut v)
         if !r.options.is_empty() {
-            section(mut v, "runes", "After each power rune", "What you did in the next two minutes, next to your plan.") { mut v =>
+            section(mut v, "runes", "After each power rune", "What you did in the next two minutes: the shrine, a gank or fight, pressure on a tower, or at least 10 last hits.") { mut v =>
                 let rows: Vec<Vec<str>> = []
                 for i in 0..std.num.min(r.options.len(), f.after_runes.len()) {
                     let a = f.after_runes[i].clone()
@@ -549,7 +548,7 @@ fn timeline(m: MatchRecord, r: Review, width: f32, mut v: ui.View<Msg>) {
                     if !x.taken { dot(mut c, at, 7.0, ground()) }
                 }
                 for f in m.falls {
-                    let think = r.moments.find_index({ q => q.at == f.at }) is .Some(_)
+                    let think = r.moments.find_index({ q => q.at == f.at && !q.fine }) is .Some(_)
                     let at = ui.canvas.Pt.new(NAME_WIDTH + inner * (f.at.to_f32() / span), high - TIME_ROW / 2.0)
                     dot(mut c, at, if think { 12.0 } else { 8.0 }, if think { amber() } else { ink() })
                 }
@@ -702,6 +701,9 @@ fn screen_part(d: Desk, mut v: ui.View<Msg>) {
         Pickable { label: "On", on: d.read_screen, act: if d.read_screen { .CloseMenu } else { .ReadScreen(true) } }
         Pickable { label: "Off", on: !d.read_screen, act: if d.read_screen { .ReadScreen(false) } else { .CloseMenu } }
     ])
+    // The risk belongs next to the switch, not in the small print.
+    let risk = v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_REGULAR), color: .Some(ink()) })
+    v.text_box("risk", "Valve bans for programs that read data from the Dota client, and has not said whether pictures of the screen count. Clicking the picks in the draft helper reads nothing.", .Fill, .Hug, risk)
     if !d.read_screen { return }
     if d.data.heroes.heroes.is_empty() { words(mut v, "first", "This needs the hero results first.", 14.0, amber()); return }
     if d.portraits_due && !(d.busy && d.job is .Portraits) {
@@ -728,7 +730,7 @@ fn picks_part(d: Desk, narrow: bool, mut v: ui.View<Msg>) {
         if d.live.open {
             let now = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(ink()) })
             let mine = if d.live.mine.is_empty() { "" } else { "You picked ${d.name(d.live.mine)}. " }
-            v.text_box("live", "$mine${if !d.live.seen.is_empty() { "Picks are read from Dota's screen. You can still change them." } else if !d.live.sent.is_empty() { "Dota fills in the other picks. You can still change them." } else if d.read_screen { "No picks seen on Dota's screen yet." } else { "Dota has not sent the other picks, so add them here." }}", .Fill, .Hug, now)
+            v.text_box("live", "$mine${if !d.live.seen.is_empty() { "Picks are read from Dota's screen. You can still change them." } else if !d.live.sent.is_empty() { "Dota fills in the other picks. You can still change them." } else if d.read_screen { "No picks seen on Dota's screen yet." } else if d.helper { "Dota has not sent the other picks. Add them here, or click Add picks on the draft helper." } else { "Dota has not sent the other picks, so add them here." }}", .Fill, .Hug, now)
             if !d.read_screen && d.live.sent.is_empty() { small_button(mut v, "read", "Read them from the screen", .Show(.Settings)) }
         }
     }
@@ -737,6 +739,7 @@ fn picks_part(d: Desk, narrow: bool, mut v: ui.View<Msg>) {
         v.col(side.key(), ui.Box { gap: 6.0 }) { mut v =>
             words(mut v, "side", title, 12.0, dim())
             hero_field(mut v, d, true, hint, if d.side == side { d.hero_typed } else { "" }, .Fill, { name => .AddHero(name.clone()) }) { move text => .Do(.TypeHero(side, move text)) }
+            if d.full == Option<Side>.Some(side) { words(mut v, "full", full_text(side), 13.0, amber()) }
             let names: Vec<u64> = []
             for i in 0..d.draft.len() { if d.draft[i].side == side { names.push(i) } }
             if side != .Enemy {
@@ -803,9 +806,12 @@ fn compare_part(d: Desk, all: bool, pool: [str], width: f32, mut v: ui.View<Msg>
             let warn = v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_REGULAR), color: .Some(amber()) })
             v.text_box("weak", "All your heroes are weak into these picks. ${d.judged[b].label} is the least bad. To look outside your heroes, choose All heroes.", .Fill, .Hug, warn)
         }
+        // Said once here, because it is the same for every hero that does not bring it.
+        let needs = team_needs(d.draft, d.data.heroes.heroes)
+        if !needs.is_empty() { words(mut v, "needs", "Your teammates have no ${std.text.join(needs.map { n => n.1.clone() }, " and no ")} yet.", 14.0, ink()) }
         // With little room, the player's own results go below the name.
         let below = explained && width < 640.0
-        let columns: Vec<Column> = if !explained { [label("Hero", 170.0), figure("Estimate", 60.0), label("Your results", 100.0)] } else if below { [label("Hero", 130.0), figure("Estimate", 56.0), wide("Advantages"), wide("Disadvantages")] } else { [label("Hero", 126.0), figure("Estimate", 54.0), wide("Advantages"), wide("Disadvantages"), label("Your results", 78.0)] }
+        let columns: Vec<Column> = if !explained { [label("Hero", 170.0), figure("Estimate", 60.0), label("Your results", 100.0)] } else if below { [label("Hero", 130.0), figure("Estimate", 56.0), wide("Advantages (games)"), wide("Disadvantages (games)")] } else { [label("Hero", 126.0), figure("Estimate", 54.0), wide("Advantages (games)"), wide("Disadvantages (games)"), label("Your results", 78.0)] }
         v.col_rev("rows", d.rev, ui.Box { w: table_width(columns) }) { mut v =>
             head(mut v, columns)
             for i in 0..std.num.min(d.judged.len(), COMPARED) {
@@ -942,7 +948,7 @@ fn settings_page(d: Desk, mut v: ui.View<Msg>) {
                 button(mut v, "done", "Done", true, .Move(false))
             } else { button(mut v, "move", "Move them", false, .Move(true)) }
         }
-        setting(mut v, "screen", false, "Read the picks from the screen", "When this is on, dota-pt takes pictures of the top of Dota's window while heroes are picked, and recognizes the portraits. They stay on this computer. Valve bans for programs that read data from the Dota client, and has not said whether pictures of the screen count. Adding the picks yourself reads nothing.") { mut v => screen_part(d, mut v) }
+        setting(mut v, "screen", false, "Read the picks from the screen", "Fills in the picks from pictures of the top of Dota's window, taken only while heroes are picked. They stay on this computer.") { mut v => screen_part(d, mut v) }
         setting(mut v, "import", false, "Past matches", "Reads your public matches from opendota.com, using your Dota friend ID. The ID is on your Dota profile.") { mut v =>
             v.row("id", ui.Box { gap: 8.0, align: .Center }) { mut v =>
                 entry(mut v, "friend", "Friend ID", d.friend_typed, .Fixed(160.0)) { move text => .Do(.TypeFriend(move text)) }
@@ -956,7 +962,7 @@ fn settings_page(d: Desk, mut v: ui.View<Msg>) {
         setting(mut v, "results", false, "Hero results", "Win rates, matchups and teammates for the comparison, and the portraits for the draft helper.$since") { mut v =>
             let due = d.heroes_due || d.portraits_due
             if due || d.busy { job_row(mut v, d, "Download hero results", .Heroes) }
-            words(mut v, "when", if due { DOWNLOAD_TAKES } else { "They can be downloaded again after two weeks." }, 13.0, dim())
+            words(mut v, "when", if due { DOWNLOAD_TAKES } else { "Up to date. Newer ones can be downloaded from ${day_text(d.data.heroes.old_at(), 0)}." }, 13.0, dim())
         }
         setting(mut v, "files", false, "Your files", "Settings, timers.toml, plan.toml and saved matches. Changes to a file need a restart of dota-pt.") { mut v =>
             button(mut v, "open", "Open folder", false, .OpenFolder)

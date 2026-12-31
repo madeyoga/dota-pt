@@ -78,6 +78,8 @@ pub struct Point { last_hits: i64, text: str, review: Option<u64> }
 pub struct Desk {
     open: bool = false
     page: Page = .History
+    /// The side that had no room for the last hero, until the next change.
+    full: Option<Side> = .None
     menu: Option<Menu> = .None
     /// Goes up with every change, so that unchanged parts are not drawn again.
     rev: u64 = 0
@@ -220,7 +222,7 @@ priv fn Desk.take_sent(mut d: Desk) {
         let .Some(at) = heroes.find_index { h => h.name == s.name || (s.id > 0 && h.id == s.id) } else { continue }
         if heroes[at].name == d.live.mine || d.draft.find_index({ p => p.name == heroes[at].name }) is .Some(_) { continue }
         d.side = s.side
-        d.put(heroes[at].name)
+        let _room = d.put(heroes[at].name)
     }
     d.followed = d.live.sent.len()
     d.take_seen()
@@ -241,7 +243,7 @@ priv fn Desk.take_seen(mut d: Desk) {
         now.push(s.name.clone())
         if d.eyed.contains(s.name) || d.draft.find_index({ p => p.name == s.name }) is .Some(_) { continue }
         d.side = side
-        d.put(s.name)
+        let _room = d.put(s.name)
     }
     for name in d.eyed.clone() { if !now.contains(name) { d.drop_pick(name) } }
     d.eyed = move now
@@ -439,13 +441,14 @@ priv fn Desk.choose(mut d: Desk, menu: Menu, at: u64) {
 /// Adds a hero to the draft, moving it when it was on another side. After five enemies and four
 /// teammates it changes nothing.
 priv fn Desk.add_pick(mut d: Desk, name: str) {
-    d.put(name)
+    if !d.put(name) { d.full = .Some(d.side) }
     d.hero_typed = ""
     d.mark = 0
 }
 
-priv fn Desk.put(mut d: Desk, name: str) {
-    let .Some(at) = d.data.heroes.heroes.find_index { h => h.name == name } else { return }
+/// Puts a hero on the side in `d.side`. False when that side has no room.
+priv fn Desk.put(mut d: Desk, name: str) -> bool {
+    let .Some(at) = d.data.heroes.heroes.find_index { h => h.name == name } else { return true }
     let rest: Vec<Pick> = []
     let same: u64 = 0
     for p in d.draft {
@@ -453,12 +456,13 @@ priv fn Desk.put(mut d: Desk, name: str) {
         if p.side == d.side { same = same + 1 }
         rest.push(p.clone())
     }
-    let most: u64 = match d.side { .Enemy => 5, .Teammate => 4, .Banned => 20 }
-    if same >= most { return }
+    let most: u64 = match d.side { .Enemy => ENEMIES, .Teammate => TEAMMATES, .Banned => 20 }
+    if same >= most { return false }
     rest.push(Pick { name: name.clone(), side: d.side, role: d.role })
     d.draft = move rest
     d.guess(.Enemy)
     d.guess(.Teammate)
+    true
 }
 
 priv fn Desk.guess(mut d: Desk, side: Side) { guess_roles(mut d.draft, side, d.role, d.data.heroes.heroes) }
@@ -479,7 +483,7 @@ priv fn Desk.click(mut d: Desk, name: str, side: Side) {
     if d.side_of(name) == Option<Side>.Some(side) { d.drop_pick(name); return }
     let typed_for = d.side
     d.side = side
-    d.put(name)
+    if !d.put(name) { d.full = .Some(side) }
     d.side = typed_for
 }
 
@@ -508,6 +512,13 @@ priv fn Desk.edit_note(mut d: Desk, at: i64, text: Option<str>, mistake: Option<
     if mistake is .Some(_) { d.data.notes[i].mistake = mistake }
 }
 
+/// Works out the open review with the player's new answer. No moment goes away while it is open.
+priv fn Desk.review_again(mut d: Desk) {
+    let .Some(r) = d.reviewed() else { return }
+    let .Some(at) = d.data.records.find_index { x => x.id == r.id } else { return }
+    d.data.reviews[d.review] = review(d.data.plan, d.data.records.view_of()[at + 1..d.data.records.len()], r, d.data.hidden, fine_deaths(d.data.notes, r.id))
+}
+
 /// Saves notes that were typed and not saved yet.
 pub fn Desk.save_notes(mut d: Desk) needs { std.sys.Fs } {
     if d.typed_at is .None { return }
@@ -525,6 +536,7 @@ pub fn Desk.act(mut d: Desk, a: Act, now: u64) -> Wish needs { std.sys.Fs } {
     let wish = Wish.Nothing
     // Typing in a note only changes the note, so nothing else needs working out again.
     let light = false
+    d.full = .None
     match a {
         .Show(page) => {
             d.save_notes()
@@ -536,7 +548,7 @@ pub fn Desk.act(mut d: Desk, a: Act, now: u64) -> Wish needs { std.sys.Fs } {
         .Toggle(menu) => { d.menu = if d.menu == Option<Menu>.Some(menu) { .None } else { .Some(menu) }; light = true }
         .Choose(menu, at) => { d.menu = .None; d.choose(menu, at) }
         .CloseMenu => { d.menu = .None; d.hero_typed = ""; d.pool_typed = ""; light = true }
-        .Mistake(at, mistake) => { d.edit_note(at, .None, .Some(mistake)); d.typed_at = .Some(now); d.save_notes(); light = true }
+        .Mistake(at, mistake) => { d.edit_note(at, .None, .Some(mistake)); d.typed_at = .Some(now); d.save_notes(); d.review_again() }
         .Thought(at, text) => { d.edit_note(at, .Some(text.clone()), .None); d.typed_at = .Some(now); light = true }
         .Review(at) => { d.page = .Review; d.menu = .None; d.review = at }
         .TypeHero(side, text) => { d.side = side; d.hero_typed = text.clone(); d.mark = 0; light = true }

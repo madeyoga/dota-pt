@@ -26,7 +26,7 @@ pub fn page_data(dir: str) -> PageData needs { std.sys.Fs } fails { BadSettings,
     for i in 0..records.len() {
         // Without a replay or a recorded death there is nothing to review.
         if records[i].facts is .None && records[i].falls.is_empty() { continue }
-        reviews.push(review(plan, records.view_of()[i + 1..records.len()], records[i], hidden))
+        reviews.push(review(plan, records.view_of()[i + 1..records.len()], records[i], hidden, fine_deaths(notes, records[i].id)))
     }
     PageData { plan, records, patches: load_patches(std.path.join(dir, "patches.json")), mine, heroes: load_heroes(std.path.join(dir, "heroes.json")), pools, reviews, notes, hidden }
 }

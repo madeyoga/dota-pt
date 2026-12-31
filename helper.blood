@@ -8,10 +8,14 @@ pub struct Card { name: str, chance: str, best: bool, reasons: Vec<(str, str)> }
 pub struct Help { title: str, picks: str, cards: Vec<Card> }
 
 const CARDS: u64 = 4
-/// The strip keeps its size, so that nothing moves while heroes are picked.
+/// The largest the strip gets. It is lower while there is less to say, but not over the open grid,
+/// which would move.
 const HELPER: ui.Size = ui.Size { w: 756.0, h: 127.0 }
 const HELPER_PAD: f32 = 10.0
-const CARD_HIGH: f32 = 75.0
+const NAME_HIGH: f32 = 23.0
+const REASON_HIGH: f32 = 17.0
+/// The most reasons on a card.
+const REASONS: u64 = 3
 /// The button that opens the grid, in the upper right corner.
 const ADD_WIDE: f32 = 84.0
 const ADD_HIGH: f32 = 26.0
@@ -31,9 +35,10 @@ pub fn Desk.help(d: Desk) -> Option<Help> {
     for j in judged {
         let reasons: Vec<(str, str)> = []
         for (label, names) in [("Good vs", j.beats.clone()), ("Weak vs", j.loses_to.clone()), ("Good with", j.suits.clone()), ("Weak with", j.clashes.clone())] {
-            if !names.is_empty() && reasons.len() < 3 { reasons.push((label.clone(), short_list(names, room))) }
+            if !names.is_empty() && reasons.len() < REASONS { reasons.push((label.clone(), short_list(names, room))) }
         }
-        cards.push(Card { name: j.label.clone(), chance: percent(j.chance), best: judged[0].chance - j.chance < EVEN, reasons })
+        // The percentage compares the player's heroes, so it says nothing about a single one.
+        cards.push(Card { name: j.label.clone(), chance: if mine.is_empty() { percent(j.chance) } else { "" }, best: judged[0].chance - j.chance < EVEN, reasons })
     }
     let (lane, others, friends): (Vec<str>, Vec<str>, Vec<str>) = ([], [], [])
     for p in d.draft {
@@ -53,15 +58,16 @@ pub fn Desk.help(d: Desk) -> Option<Help> {
     })
 }
 
-/// As many names as fit, at least one, and how many are left out, such as `Axe, Io +2`.
-pub fn short_list(names: [str], width: f32) -> str {
+/// As many names as fit, at least one, and how many are left out, such as `Axe, Io +2`,
+/// with `more` after the number.
+pub fn short_list(names: [str], width: f32, more: str = "") -> str {
     // At 13 pt a letter takes about this much.
     let most = (width / 6.4).to_u64()
     let (out, all) = ("", "")
     for i in 0..names.len() {
         all = if i == 0 { names[0].clone() } else { "$all, ${names[i]}" }
         let left = names.len() - i - 1
-        let line = if left == 0 { all.clone() } else { "$all +$left" }
+        let line = if left == 0 { all.clone() } else { "$all +$left$more" }
         if i > 0 && line.len() > most { break }
         out = move line
     }
@@ -75,9 +81,12 @@ fn draw_help(a: App, mut v: ui.View<Msg>) {
     let panel = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x0b0f14, 0.88)), radius: 8.0 })
     let hair = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xffffff, 0.14)) })
     let (at, _size) = a.helper_box()
+    let most: u64 = if a.desk.grid { REASONS } else { 0 }
+    for c in help.cards { most = std.num.max(most, c.reasons.len()) }
+    let high = NAME_HIGH + REASON_HIGH * most.to_f32()
     v.col("window", ui.Box { h: .Fill, gap: STRIP_GAP }) { mut v =>
         v.col("strip", ui.Box { h: .Fixed(HELPER.h), pad: ui.Insets { left: std.num.max(a.hud.help_x - at.x, 0.0), top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
-            v.col("panel", ui.Box { w: .Fixed(HELPER.w), h: .Fixed(HELPER.h), style: panel, pad: ui.Insets.all(HELPER_PAD), gap: 6.0 }) { mut v =>
+            v.col("panel", ui.Box { w: .Fixed(HELPER.w), h: if a.desk.grid { .Fixed(HELPER.h) } else { .Hug }, style: panel, pad: ui.Insets.all(HELPER_PAD), gap: 6.0 }) { mut v =>
                 v.row("top", ui.Box { h: .Fixed(ADD_HIGH), gap: 16.0, align: .Center }) { mut v =>
                     say_line(mut v, "title", help.title, 13.0, ui.FACE_MEDIUM, white())
                     v.row("picks", ui.Box { w: .Fill }) { mut v => say_line(mut v, "t", help.picks, 13.0, ui.FACE_REGULAR, soft()) }
@@ -85,8 +94,8 @@ fn draw_help(a: App, mut v: ui.View<Msg>) {
                 }
                 v.row("cards", ui.Box {}) { mut v =>
                     for i in 0..help.cards.len() {
-                        if i > 0 { v.rect("split$i", ui.Box { w: .Fixed(1.0), h: .Fixed(CARD_HIGH), style: hair }) }
-                        draw_card(help.cards[i], i, help.cards.len(), mut v)
+                        if i > 0 { v.rect("split$i", ui.Box { w: .Fixed(1.0), h: .Fixed(high), style: hair }) }
+                        draw_card(help.cards[i], i, help.cards.len(), high, mut v)
                     }
                 }
             }
@@ -95,10 +104,10 @@ fn draw_help(a: App, mut v: ui.View<Msg>) {
     }
 }
 
-priv fn draw_card(c: Card, at: u64, cards: u64, mut v: ui.View<Msg>) {
+priv fn draw_card(c: Card, at: u64, cards: u64, high: f32, mut v: ui.View<Msg>) {
     let pad = ui.Insets { left: if at > 0 { 10.0 } else { 0.0 }, top: 0.0, right: if at + 1 < cards { 10.0 } else { 0.0 }, bottom: 0.0 }
-    v.col_ix(at, ui.Box { w: .Fixed(card_width(cards) - (if at > 0 { 1.0 } else { 0.0 })), h: .Fixed(CARD_HIGH), pad }) { mut v =>
-        v.row("hero", ui.Box { h: .Fixed(23.0), align: .Center, justify: .SpaceBetween }) { mut v =>
+    v.col_ix(at, ui.Box { w: .Fixed(card_width(cards) - (if at > 0 { 1.0 } else { 0.0 })), h: .Fixed(high), pad }) { mut v =>
+        v.row("hero", ui.Box { h: .Fixed(NAME_HIGH), align: .Center, justify: .SpaceBetween }) { mut v =>
             say_line(mut v, "name", c.name, 15.0, ui.FACE_MEDIUM, if c.best { white() } else { soft() })
             say_line(mut v, "chance", c.chance, 15.0, ui.FACE_MEDIUM, if c.best { white() } else { soft() })
         }
@@ -116,7 +125,7 @@ priv fn add_button(open: bool, mut v: ui.View<Msg>) {
 }
 
 priv fn because(mut v: ui.View<Msg>, at: u64, label: str, names: str) {
-    v.row_ix(at, ui.Box { h: .Fixed(17.0), gap: 5.0, align: .Center }) { mut v =>
+    v.row_ix(at, ui.Box { h: .Fixed(REASON_HIGH), gap: 5.0, align: .Center }) { mut v =>
         say_line(mut v, "label", label, 12.0, ui.FACE_REGULAR, gray())
         say_line(mut v, "names", names, 13.0, ui.FACE_REGULAR, white())
     }

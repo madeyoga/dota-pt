@@ -131,13 +131,16 @@ pub fn hero_rows(records: [MatchRecord], picked: [u64], heroes: [Hero]) -> (Vec<
     (out, enough)
 }
 
+/// What an item has to cost to be in the list of matches: when smaller ones came says little.
+pub const BIG_ITEM: i64 = 2000
+
 /// One line per match. `days` holds the date of every record.
 pub fn match_rows(records: [MatchRecord], picked: [u64], heroes: [Hero], days: [str]) -> Vec<Vec<str>> {
     let out: Vec<Vec<str>> = []
     for i in picked {
         let r = records[i].clone()
         let items: Vec<str> = []
-        for item in r.items { if item.at is .Some(at) && !is_small(item.name) { items.push("${item_label(item.name)} ${time_text(at)}") } }
+        for item in r.items { if item.at is .Some(at) && !is_small(item.name) && price(item.name) >= BIG_ITEM { items.push("${item_label(item.name)} ${time_text(at)}") } }
         out.push([
             days[i].clone(), hero_label(r.hero, heroes), role_text(r.role)
             if r.won is .Some(w) { if w { "Won" } else { "Lost" } } else { "–" }
@@ -223,8 +226,20 @@ fn shares_lane(role: Role, other: Role) -> bool {
 @derive(Copy)
 priv struct Matchup { at: u64, friend: bool = false, lane: bool = false, edge: Edge }
 
-/// Rates one hero against the draft.
-fn judge(h: Hero, role: Role, rank: u64, draft: [Pick], data: HeroData, records: [MatchRecord]) -> Judged {
+/// What no teammate brings yet, as OpenDota's tag and in words, once there are two to judge by.
+pub fn team_needs(draft: [Pick], heroes: [Hero]) -> Vec<(str, str)> {
+    let team: Vec<u64> = []
+    for p in draft { if p.side == .Teammate && heroes.find_index({ h => h.name == p.name }) is .Some(at) { team.push(at) } }
+    let out: Vec<(str, str)> = []
+    if team.len() < 2 { return out }
+    for (tag, need) in [("Disabler", "stun or other disable"), ("Durable", "tanky hero")] {
+        if team.find_index({ at => heroes[at].is_a(tag) }) is .None { out.push((tag.clone(), need.clone())) }
+    }
+    out
+}
+
+/// Rates one hero against the draft. `needs` holds what the team lacks and only some heroes bring.
+fn judge(h: Hero, role: Role, rank: u64, draft: [Pick], needs: [(str, str)], data: HeroData, records: [MatchRecord]) -> Judged {
     let heroes = data.heroes.view_of()
     let base = h.rate_at(rank)
     let out = Judged { name: h.name.clone(), label: h.label.clone(), chance: 0.0, matchups: 0.0, good: [], bad: [], games: 0, wins: 0, taken: false }
@@ -234,12 +249,11 @@ fn judge(h: Hero, role: Role, rank: u64, draft: [Pick], data: HeroData, records:
     }
     let odds = logit(base)
     if out.games >= ENOUGH_GAMES { odds = logit((out.wins.to_f64() + OWN_CAUTION * base) / (out.games.to_f64() + OWN_CAUTION)) }
-    let (seen, allies): (Vec<Matchup>, Vec<u64>) = ([], [])
+    let seen: Vec<Matchup> = []
     for p in draft {
         if p.name == h.name { out.taken = true }
         let .Some(at) = heroes.find_index { x => x.name == p.name } else { continue }
         let friend = p.side == .Teammate
-        if friend { allies.push(at) }
         if p.side != .Banned { seen.push(Matchup { at, friend, lane: if friend { lane_of(role) == lane_of(p.role) } else { shares_lane(role, p.role) }, edge: data.pairs.edge(h.id, heroes[at].id, friend) }) }
     }
     // The own lane first, then the largest effect.
@@ -253,7 +267,7 @@ fn judge(h: Hero, role: Role, rank: u64, draft: [Pick], data: HeroData, records:
         if !s.friend { out.matchups = out.matchups + s.edge.shift }
         if std.f64.abs(s.edge.shift) <= (if s.friend { WORTH_SAYING_WITH } else { WORTH_SAYING }) { continue }
         let label = heroes[s.at].label.clone()
-        let line = "${if s.friend { "With " } else { "" }}$label${if s.lane { " in lane" } else { "" }}: ${effect_text(s.edge.shift)}, ${grouped(s.edge.games)} games"
+        let line = "${if s.friend { "With " } else { "" }}$label${if s.lane { " in lane" } else { "" }}: ${effect_text(s.edge.shift)}\u{a0}(${grouped(s.edge.games)})"
         match (s.edge.shift > 0.0, s.friend) {
             (true, false) => { out.good.push(line); out.beats.push(label) }
             (false, false) => { out.bad.push(line); out.loses_to.push(label) }
@@ -261,14 +275,7 @@ fn judge(h: Hero, role: Role, rank: u64, draft: [Pick], data: HeroData, records:
             (false, true) => { out.bad.push(line); out.clashes.push(label) }
         }
     }
-    if allies.len() >= 2 {
-        for (tag, need) in [("Disabler", "stun or other disable"), ("Durable", "tanky hero")] {
-            let covered = false
-            for a in allies { if heroes[a].is_a(tag) { covered = true } }
-            if covered { continue }
-            if h.is_a(tag) { out.good.push("Gives the team a $need, which it lacks") } else { out.bad.push("Team still has no $need") }
-        }
-    }
+    for (tag, need) in needs { if h.is_a(tag) { out.good.push("Adds a $need") } }
     out.chance = chance_of(odds)
     out
 }
@@ -276,10 +283,12 @@ fn judge(h: Hero, role: Role, rank: u64, draft: [Pick], data: HeroData, records:
 /// Rates `names`, or every hero that fits the role when there are none. The best come first and
 /// the ones already picked last.
 pub fn compare(names: [str], role: Role, rank: u64, draft: [Pick], data: HeroData, records: [MatchRecord]) -> Vec<Judged> {
-    let out: Vec<Judged> = []
-    for h in data.heroes {
-        if if names.is_empty() { fits(h, role) } else { has(names, h.name) } { out.push(judge(h, role, rank, draft, data, records)) }
-    }
+    let shown: Vec<Hero> = []
+    for h in data.heroes { if if names.is_empty() { fits(h, role) } else { has(names, h.name) } { shown.push(h.clone()) } }
+    let needs = team_needs(draft, data.heroes)
+    // What every one of them brings does not help to choose.
+    needs.retain { n => shown.find_index({ h => !h.is_a(n.0) }) is .Some(_) }
+    let out = [judge(h, role, rank, draft, needs, data, records) for h in shown]
     out.sort_by { a, b =>
         if a.taken != b.taken { return if a.taken { std.Ordering.Greater } else { std.Ordering.Less } }
         if a.chance > b.chance { std.Ordering.Less } else if a.chance < b.chance { std.Ordering.Greater } else { std.Ordering.Equal }

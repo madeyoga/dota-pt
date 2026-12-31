@@ -52,6 +52,9 @@ pub fn load_heroes(path: str) -> HeroData needs { std.sys.Fs } {
 /// Whether everything is there and none of it is old.
 pub fn HeroData.is_fresh(d: HeroData, now: i64) -> bool { d.has_heroes(now) && d.pairs.is_fresh(now) }
 
+/// When the results are old enough to download again.
+pub fn HeroData.old_at(d: HeroData) -> i64 { std.num.min(d.fetched, d.pairs.until) + REFRESH_AFTER }
+
 /// Whether the heroes themselves are. A file from an earlier version has no attributes.
 priv fn HeroData.has_heroes(d: HeroData, now: i64) -> bool {
     !d.heroes.is_empty() && now - d.fetched < REFRESH_AFTER && d.heroes.find_index { h => h.attribute.is_empty() } is .None

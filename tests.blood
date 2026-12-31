@@ -472,15 +472,18 @@ test "the review shows its numbers and picks three things" {
     r.falls = [Death { at: 1300, quiet: .Some(true), killer: "lina" }, Death { at: 1400, quiet: .Some(false) }]
     r.facts = .Some(Facts { damage: Damage {}, runes: [RuneTaken { at: 365, key: 1 }, RuneTaken { at: 485, key: 5 }], after_runes: [AfterRune { at: 360, gold: 900, xp: 1000, last_hits: 12, kills: 1, assists: 0, deaths: 0, tower_damage: 0, shrine: false }] })
     let out = review(p, older, r, [])
-    assert out.work == ["Bottle at 3:00, goal 2:00", "1 of 5 power runes from 6:00 to 14:00", "40 last hits at 10:00, goal 50"]
+    assert out.work == ["Earlier Bottle: 3:00, goal 2:00", "More power runes: 1 of 5 from 6:00 to 14:00", "More last hits by 10:00: 40, goal 50"]
     assert out.rest == ["Black King Bar at 30:00, your average 25:00", "1 possibly avoidable death"]
+    // A death that the player marked as no mistake stays in the list and does not count.
+    let fine = review(p, older, r, [], fine_deaths([Note { id: "4", at: 1300, mistake: .Some(false) }, Note { id: "3", at: 1400, mistake: .Some(false) }], "4"))
+    assert fine.rest == ["Black King Bar at 30:00, your average 25:00"] && fine.moments.len() == 1 && fine.moments[0].fine && !out.moments[0].fine
     assert out.moments.len() == 1 && out.moments[0].at == 1300 && out.moments[0].facts[0] == "Killed by Lina"
     assert out.options == ["Gank or fight + Farm"]
     assert out.checks == [Check { minute: 10, last_hits: 40, goal: 50 }]
     assert out.runes.len() == 5 && out.runes[0] == Chance { at: 360, taken: true } && !out.runes[1].taken
     // A second gap in last hits does not take another spot.
     r.marks = [Mark { minute: 5, last_hits: 0 }, Mark { minute: 10, last_hits: 40 }, Mark { minute: 16, last_hits: 80 }]
-    assert review(p, older, r, []).work == ["0 last hits at 5:00, goal 25", "Bottle at 3:00, goal 2:00", "1 of 5 power runes from 6:00 to 14:00"]
+    assert review(p, older, r, []).work == ["More last hits by 5:00: 0, goal 25", "Earlier Bottle: 3:00, goal 2:00", "More power runes: 1 of 5 from 6:00 to 14:00"]
     // The mid plan says nothing about a carry match.
     r.role = "carry"
     assert review(p, older, r, []).options.is_empty()
@@ -574,8 +577,8 @@ test "compares heroes with the picks so far" {
     let zeus = Pick { name: "zuus", side: .Enemy, role: .Mid }
     let against = compare([], .Mid, 0, [zeus.clone()], data, [])
     assert names_of(against) == ["lina", "axe", "zuus"] && against[2].taken && !against[0].taken
-    assert against[0].good == ["Zeus in lane: +12.0%, 4,000 games"] && against[0].bad.is_empty() && against[0].beats == ["Zeus"]
-    assert against[1].matchups < 0.0 && against[1].bad == ["Zeus in lane: −5.0%, 1,000 games"]
+    assert against[0].good == ["Zeus in lane: +12.0%\u{a0}(4,000)"] && against[0].bad.is_empty() && against[0].beats == ["Zeus"]
+    assert against[1].matchups < 0.0 && against[1].bad == ["Zeus in lane: −5.0%\u{a0}(1,000)"]
     // Without the downloaded pairs, the win rates are left.
     assert names_of(compare([], .Mid, 0, [zeus], HeroData { heroes: some_heroes() }, [])) == ["lina", "axe", "zuus"]
 }
@@ -583,12 +586,15 @@ test "compares heroes with the picks so far" {
 test "teammates count too, less than enemies do" {
     let data = some_data()?
     let team = [Pick { name: "zuus", side: .Teammate, role: .Carry }, Pick { name: "lina", side: .Teammate, role: .Offlane }]
-    let axe = compare(["axe"], .Mid, 0, team, data, [])[0].clone()
-    assert axe.good == ["With Lina: +4.6%, 3,000 games", "Gives the team a tanky hero, which it lacks"] && axe.bad == ["With Zeus: −2.3%, 3,000 games", "Team still has no stun or other disable"]
+    let axe = compare(["axe", "lina"], .Mid, 0, team, data, [])[0].clone()
+    assert axe.good == ["With Lina: +4.6%\u{a0}(3,000)", "Adds a tanky hero"] && axe.bad == ["With Zeus: −2.3%\u{a0}(3,000)"]
+    assert team_needs(team, data.heroes).map { n => n.0.clone() } == ["Disabler", "Durable"] && team_needs([team[0].clone()], data.heroes).is_empty()
     assert axe.suits == ["Lina"] && axe.clashes == ["Zeus"] && axe.beats.is_empty() && axe.matchups == 0.0
+    // Alone, it is not set apart by what it brings.
+    assert compare(["axe"], .Mid, 0, team, data, [])[0].good == ["With Lina: +4.6%\u{a0}(3,000)"]
     // Better than without them, because Lina helps more than Zeus hurts.
     assert axe.chance > compare(["axe"], .Mid, 0, [], data, [])[0].chance
-    assert compare(["lina"], .Carry, 0, [Pick { name: "axe", side: .Teammate, role: .HardSupport }], data, [])[0].good == ["With Axe in lane: +4.6%, 3,000 games"]
+    assert compare(["lina"], .Carry, 0, [Pick { name: "axe", side: .Teammate, role: .HardSupport }], data, [])[0].good == ["With Axe in lane: +4.6%\u{a0}(3,000)"]
 }
 
 test "asks OpenDota for pairs until there are enough matches" {
@@ -639,6 +645,7 @@ test "lists the best and worst heroes against and with one" {
 test "shortens a list of names to the room there is" {
     assert short_list(["Axe", "Io", "Zeus"], 200.0) == "Axe, Io, Zeus" && short_list(["Axe", "Io", "Zeus"], 64.0) == "Axe, Io +1"
     assert short_list(["Centaur Warrunner", "Io"], 30.0) == "Centaur Warrunner +1" && short_list([], 30.0).is_empty()
+    assert short_list(["Axe", "Io", "Zeus"], 64.0, " more") == "Axe +2 more"
 }
 
 test "clicks in the grid add, move and remove picks" {
@@ -659,6 +666,15 @@ test "clicks in the grid add, move and remove picks" {
         let _c = d.act(.Click("zuus", .Teammate), 0)
         let _e = d.act(.Click("lina", .Teammate), 0)
         assert d.side_of("zuus") == Option<Side>.Some(.Teammate) && d.side_of("lina") is .None && d.side == Side.Enemy
+        // A side without room says so, until the next change.
+        for name in ["zuus", "lina", "axe"] { let _n = d.act(.Click(name.clone(), .Banned), 0) }
+        assert d.full is .None
+        let names = d.data.heroes.heroes.map { h => h.name.clone() }
+        for i in 0u64..ENEMIES { d.draft.push(Pick { name: "other$i", side: .Enemy, role: .Mid }) }
+        let _g = d.act(.Click(names[0].clone(), .Enemy), 0)
+        assert d.full == Option<Side>.Some(.Enemy) && d.side_of(names[0]) == Option<Side>.Some(.Banned) && full_text(.Enemy) == "All 5 enemies are picked. Remove one first."
+        let _h = d.act(.Grid(true), 0)
+        assert d.full is .None
         // The player's own hero is no pick of someone else.
         d.follow(Draft { picking: true, open: true, count: 1, mine: "axe" })
         let _f = d.act(.Click("axe", .Enemy), 0)
@@ -993,5 +1009,23 @@ test "remembers the draft helper and that the player allowed reading the screen"
         let saved = parse_settings(std.sys.Fs.read_text(CFG)?)?
         let .Some(at) = saved.helper_at else { fail std.NotFound {} }
         assert !saved.helper && saved.read_screen && at.0 == -300.0 && at.1 == 97.5 && saved.friend_id == 42
+    }
+}
+
+test "a number below its goal stands out from 2:00 on" {
+    assert !is_behind(0, 1, 15) && is_behind(3, 10, 120) && !is_behind(10, 10, 120)
+}
+
+test "an answer changes the review at once" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        let r = MatchRecord { id: "1", hero: "zuus", role: "mid", falls: [Death { at: 1300, quiet: .Some(true) }] }
+        let d = Desk { dir: "/d", page: .Review }
+        d.data = PageData { records: [r.clone()], reviews: [review(parse_plan("")?, [], r, [])] }
+        write_whole("/d/notes.json", "[]")?
+        assert d.data.reviews[0].work == ["Avoid a death like the one at 21:40"]
+        let _a = d.act(.Mistake(1300, false), 0)
+        assert d.data.reviews[0].work.is_empty() && d.data.reviews[0].moments.len() == 1
+        let _b = d.act(.Mistake(1300, true), 0)
+        assert d.data.reviews[0].work.len() == 1
     }
 }

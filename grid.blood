@@ -2,6 +2,9 @@
 /// the keyboard still belongs to the game.
 namespace dota_pt
 
+/// How many others can be picked on each side.
+pub const ENEMIES: u64 = 5
+pub const TEAMMATES: u64 = 4
 /// Heroes in one row, as many as fit on a small screen, and the space between them.
 const TILES: u64 = 18
 const TILE_GAP: u64 = 3
@@ -10,6 +13,7 @@ const GROUP_WIDE: f32 = 78.0
 const GRID_PAD: f32 = 10.0
 /// The line above the heroes, with the space below it.
 const HOW_HIGH: f32 = 28.0
+const TAG_HIGH: f32 = 22.0
 /// Space between two groups, and between the strip and the grid.
 const GROUP_GAP: f32 = 8.0
 const STRIP_GAP: f32 = 6.0
@@ -46,41 +50,60 @@ priv fn group_high(g: Group) -> f32 { ((g.names.len() + TILES - 1) / TILES * (FA
 /// The portraits of one group on the graphics card, and which of its heroes have one.
 pub struct Art { image: ui.ImageId, drawn: Vec<bool> }
 
-/// How many picks a side has, such as `2 of 5 enemies`.
-priv fn Desk.count_text(d: Desk, side: Side) -> str {
+/// Why another hero does not go on a side.
+fn full_text(side: Side) -> str {
+    match side { .Enemy => "All $ENEMIES enemies are picked. Remove one first.", .Teammate => "All $TEAMMATES teammates are picked. Remove one first.", .Banned => "No room for more bans." }
+}
+
+priv fn Desk.count(d: Desk, side: Side) -> u64 {
     let have: u64 = 0
     for p in d.draft { if p.side == side { have = have + 1 } }
-    if side == .Enemy { "$have of 5 enemies" } else { "$have of 4 teammates" }
+    have
+}
+
+/// The name of the hero under the mouse, right above its portrait.
+priv fn name_tag(groups: [Group], g: u64, i: u64, name: str, mut v: ui.View<Msg>) {
+    let y = GRID_PAD + HOW_HIGH + (i / TILES * (FACE_HIGH + TILE_GAP)).to_f32()
+    for k in 0..g { y = y + group_high(groups[k]) + GROUP_GAP }
+    // At 13 pt a letter takes about this much.
+    let wide = name.len().to_f32() * 7.2 + 16.0
+    let middle = GRID_PAD + GROUP_WIDE + (i % TILES * (FACE_WIDE + TILE_GAP)).to_f32() + FACE_WIDE.to_f32() / 2.0
+    let x = std.num.min(middle - wide / 2.0, GRID_PAD + GROUP_WIDE + tiles_wide() - wide)
+    let back = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xe8ecf2, 1.0)), radius: 4.0, overlay: true, blocks_input: false })
+    let dark = v.style(ui.Style { font: ui.Font.aligned(13.0, ui.FACE_MEDIUM, .Center), color: .Some(ui.Color.from_rgb(0x0b0f14, 1.0)) })
+    v.col("tag", ui.Box { w: .Fixed(x + wide), pad: ui.Insets { left: x, top: y - TAG_HIGH - 3.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        v.col("back", ui.Box { w: .Fixed(wide), h: .Fixed(TAG_HIGH), style: back, pad: ui.Insets.xy(0.0, 3.0) }) { mut v => v.text_box("t", name, .Fill, .Hug, dark) }
+    }
 }
 
 fn draw_grid(d: Desk, art: [Art], mut v: ui.View<Msg>) {
     let panel = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x0b0f14, 0.94)), radius: 8.0 })
     let groups = d.groups()
-    v.col("grid", ui.Box { style: panel, pad: ui.Insets.all(GRID_PAD) }) { mut v =>
-        let pointed = ""
-        for g in 0..groups.len() { for i in 0..groups[g].names.len() { if v.is_hovered(tile_id(g, i, groups[g].names[i])) { pointed = d.name(groups[g].names[i]) } } }
-        v.row("how", ui.Box { h: .Fixed(HOW_HIGH), justify: .SpaceBetween }) { mut v =>
-            v.row("keys", ui.Box { w: .Hug, gap: 18.0 }) { mut v =>
-                for (what, does) in [("Click", "an enemy"), ("Right-click", "a teammate"), ("Click again", "to remove")] {
-                    v.row(what, ui.Box { w: .Hug, gap: 5.0 }) { mut v =>
-                        say_line(mut v, "what", what, 13.0, ui.FACE_MEDIUM, white())
-                        say_line(mut v, "does", does, 13.0, ui.FACE_REGULAR, soft())
+    v.stack("grid", ui.Box {}) { mut v =>
+        v.col("panel", ui.Box { style: panel, pad: ui.Insets.all(GRID_PAD) }) { mut v =>
+            v.row("how", ui.Box { h: .Fixed(HOW_HIGH), justify: .SpaceBetween }) { mut v =>
+                v.row("keys", ui.Box { w: .Hug, gap: 18.0 }) { mut v =>
+                    for (what, does) in [("Click", "an enemy"), ("Right-click", "a teammate"), ("Click again", "to remove")] {
+                        v.row(what, ui.Box { w: .Hug, gap: 5.0 }) { mut v =>
+                            say_line(mut v, "what", what, 13.0, ui.FACE_MEDIUM, white())
+                            say_line(mut v, "does", does, 13.0, ui.FACE_REGULAR, soft())
+                        }
                     }
                 }
+                if d.full is .Some(side) { say_line(mut v, "full", full_text(side), 13.0, ui.FACE_MEDIUM, amber()) } else { say_line(mut v, "count", "${d.count(.Enemy)} of $ENEMIES enemies, ${d.count(.Teammate)} of $TEAMMATES teammates", 13.0, ui.FACE_REGULAR, soft()) }
             }
-            if pointed.is_empty() { say_line(mut v, "count", "${d.count_text(.Enemy)}, ${d.count_text(.Teammate)}", 13.0, ui.FACE_REGULAR, soft()) } else { say_line(mut v, "pointed", pointed, 13.0, ui.FACE_MEDIUM, white()) }
-        }
-        v.col("groups", ui.Box { gap: GROUP_GAP }) { mut v =>
-            for g in 0..groups.len() {
-                v.row_ix(g, ui.Box { h: .Fixed(group_high(groups[g])) }) { mut v =>
-                    v.col("title", ui.Box { w: .Fixed(GROUP_WIDE), pad: ui.Insets { left: 0.0, top: 8.0, right: 0.0, bottom: 0.0 } }) { mut v => say_line(mut v, "t", groups[g].title, 12.0, ui.FACE_REGULAR, soft()) }
-                    v.stack("tiles", ui.Box { w: .Fixed(tiles_wide()), h: .Fixed(group_high(groups[g])) }) { mut v =>
-                        if g < art.len() && !art[g].image.is_none() { v.image("faces", ui.Size.new(tiles_wide(), group_high(groups[g])), art[g].image) }
-                        v.col("rows", ui.Box { gap: TILE_GAP.to_f32() }) { mut v =>
-                            for row in 0..(groups[g].names.len() + TILES - 1) / TILES {
-                                v.row_ix(row, ui.Box { gap: TILE_GAP.to_f32() }) { mut v =>
-                                    for i in row * TILES..std.num.min((row + 1) * TILES, groups[g].names.len()) {
-                                        tile(d, groups[g].names[i], g < art.len() && i < art[g].drawn.len() && art[g].drawn[i], mut v)
+            v.col("groups", ui.Box { gap: GROUP_GAP }) { mut v =>
+                for g in 0..groups.len() {
+                    v.row_ix(g, ui.Box { h: .Fixed(group_high(groups[g])) }) { mut v =>
+                        v.col("title", ui.Box { w: .Fixed(GROUP_WIDE), pad: ui.Insets { left: 0.0, top: 8.0, right: 0.0, bottom: 0.0 } }) { mut v => say_line(mut v, "t", groups[g].title, 12.0, ui.FACE_REGULAR, soft()) }
+                        v.stack("tiles", ui.Box { w: .Fixed(tiles_wide()), h: .Fixed(group_high(groups[g])) }) { mut v =>
+                            if g < art.len() && !art[g].image.is_none() { v.image("faces", ui.Size.new(tiles_wide(), group_high(groups[g])), art[g].image) }
+                            v.col("rows", ui.Box { gap: TILE_GAP.to_f32() }) { mut v =>
+                                for row in 0..(groups[g].names.len() + TILES - 1) / TILES {
+                                    v.row_ix(row, ui.Box { gap: TILE_GAP.to_f32() }) { mut v =>
+                                        for i in row * TILES..std.num.min((row + 1) * TILES, groups[g].names.len()) {
+                                            tile(d, groups[g].names[i], g < art.len() && i < art[g].drawn.len() && art[g].drawn[i], mut v)
+                                        }
                                     }
                                 }
                             }
@@ -89,10 +112,11 @@ fn draw_grid(d: Desk, art: [Art], mut v: ui.View<Msg>) {
                 }
             }
         }
+        for g in 0..groups.len() { for i in 0..groups[g].names.len() { if v.is_hovered(tile_id(g, i, groups[g].names[i])) { name_tag(groups, g, i, d.name(groups[g].names[i]), mut v) } } }
     }
 }
 
-priv fn tile_id(group: u64, at: u64, name: str) -> ui.Id { ui.key("window").child("grid").child("groups").index(group).child("tiles").child("rows").index(at / TILES).child(name) }
+priv fn tile_id(group: u64, at: u64, name: str) -> ui.Id { ui.key("window").child("grid").child("panel").child("groups").index(group).child("tiles").child("rows").index(at / TILES).child(name) }
 
 /// One hero. A pick is dark, with its side over the portrait in words and a color.
 priv fn tile(d: Desk, name: str, drawn: bool, mut v: ui.View<Msg>) {

@@ -158,11 +158,11 @@ fn draw(h: Hud, mut v: ui.View<Msg>) {
             if h.last_hits is .Some(have) {
                 let goal = if role is .Some(r) { goal_range_at(h.plan, h.records, r, h.hero, c.seconds) } else { Option<(i64, i64)>.None }
                 let want = if goal is .Some(g) { if g.1 > g.0 { "${g.0}-${g.1}" } else { "${g.0}" } } else { "" }
-                against(mut v, Score { name: "CS", have: "$have", goal: want, behind: goal is .Some(g) && have < g.0 }, live)
+                against(mut v, Score { name: "CS", have: "$have", goal: want, behind: goal is .Some(g) && is_behind(have, g.0, c.seconds) }, live)
             }
             if h.net_worth is .Some(have) {
                 let goal = if role is .Some(r) { at_time(immortal(r).net_worth, c.seconds) } else { Option<i64>.None }
-                against(mut v, Score { name: "NW", have: short_gold(have), goal: if goal is .Some(g) { short_gold(g) } else { "" }, behind: goal is .Some(g) && have < g }, live)
+                against(mut v, Score { name: "NW", have: short_gold(have), goal: if goal is .Some(g) { short_gold(g) } else { "" }, behind: goal is .Some(g) && is_behind(have, g, c.seconds) }, live)
             }
             if h.rates is .Some(rates) {
                 v.row("rates", ui.Box { h: .Fixed(LINE), align: .Center, justify: .SpaceBetween }) { mut v =>
@@ -185,6 +185,9 @@ fn draw(h: Hud, mut v: ui.View<Msg>) {
         }
     }
 }
+
+/// In the first two minutes a goal is so small that one last hit would switch the color.
+fn is_behind(have: i64, goal: i64, seconds: i64) -> bool { have < goal && seconds >= 120 }
 
 priv fn quiet(live: bool) -> ui.Color { if live { soft() } else { gray() } }
 priv fn tone(live: bool, warn: bool) -> ui.Color { if !live { gray() } else if warn { amber() } else { white() } }

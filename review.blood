@@ -20,7 +20,8 @@ pub struct Facts { damage: Damage, runes: Vec<RuneTaken>, after_runes: Vec<After
 @derive(std.Json)
 pub struct Note { id: str, at: i64, text: str = "", mistake: Option<bool> = .None }
 
-pub struct Moment { at: i64, kind: str, facts: Vec<str> }
+/// `fine` is the player's answer that it was no mistake.
+pub struct Moment { at: i64, kind: str, facts: Vec<str>, fine: bool = false }
 
 /// Last hits at a minute and the goal for it.
 @derive(Copy, Eq, Show)
@@ -32,9 +33,9 @@ pub struct Chance { at: i64, taken: bool }
 
 pub struct Review {
     id: str
-    /// At most three things to work on, each about something else, the largest gap first.
+    /// At most three things to do next time, each about something else, the largest gap first.
     work: Vec<str>
-    /// The other rules that matched.
+    /// What the other rules found.
     rest: Vec<str>
     moments: Vec<Moment>
     options: Vec<str>
@@ -45,7 +46,8 @@ pub struct Review {
 @derive(Copy, Eq)
 priv enum Topic { LastHits, Items, Runes, Deaths }
 
-priv struct Finding { topic: Topic, text: str, gap: f64 }
+/// What to do next time, and the same as a plain fact.
+priv struct Finding { topic: Topic, aim: str, text: str, gap: f64 }
 
 /// How far past the river counts as deep in enemy territory.
 const DEEP: i64 = 1500
@@ -93,9 +95,9 @@ pub fn item_label(item: str) -> str {
 }
 
 /// Reviews `r`. `older` are the matches before it, newest first, so a goal never includes the
-/// match it judges.
-pub fn review(p: Plan, older: [MatchRecord], r: MatchRecord, hidden: [str]) -> Review {
-    let out = Review { id: r.id.clone(), work: [], rest: [], moments: moments(r, hidden), options: [], checks: [], runes: [] }
+/// match it judges. `fine` holds the times of deaths that the player marked as no mistake.
+pub fn review(p: Plan, older: [MatchRecord], r: MatchRecord, hidden: [str], fine: [i64] = []) -> Review {
+    let out = Review { id: r.id.clone(), work: [], rest: [], moments: moments(r, hidden, fine), options: [], checks: [], runes: [] }
     let found: Vec<Finding> = []
     let role = parse_role(r.role)
     if role is .Some(known) {
@@ -104,16 +106,22 @@ pub fn review(p: Plan, older: [MatchRecord], r: MatchRecord, hidden: [str]) -> R
         out.runes = rune_chances(r, known)
         rune_findings(out.runes, known, mut found)
     }
-    if out.moments.len() > 0 {
-        let n = out.moments.len()
-        found.push(Finding { topic: .Deaths, text: if n == 1 { "1 possibly avoidable death" } else { "$n possibly avoidable deaths" }, gap: n.to_f64() * 0.2 })
+    let open: Vec<str> = []
+    for m in out.moments { if !m.fine { open.push(time_text(m.at)) } }
+    if open.len() > 0 {
+        let n = open.len()
+        let last = open.pop() ?? ""
+        found.push(Finding {
+            topic: .Deaths, aim: if n == 1 { "Avoid a death like the one at $last" } else { "Avoid deaths like the ones at ${std.text.join(open, ", ")} and $last" }
+            text: if n == 1 { "1 possibly avoidable death" } else { "$n possibly avoidable deaths" }, gap: n.to_f64() * 0.2
+        })
     }
     found.sort_by { a, b => if a.gap > b.gap { std.Ordering.Less } else if a.gap < b.gap { std.Ordering.Greater } else { std.Ordering.Equal } }
     let topics: Vec<Topic> = []
     for f in found {
         if topics.len() < 3 && !topics.contains(f.topic) {
             topics.push(f.topic)
-            out.work.push(f.text.clone())
+            out.work.push(f.aim.clone())
         } else {
             out.rest.push(f.text.clone())
         }
@@ -132,6 +140,7 @@ priv fn last_hit_findings(p: Plan, older: [MatchRecord], r: MatchRecord, role: R
         if m.last_hits >= goal { continue }
         found.push(Finding {
             topic: .LastHits
+            aim: "More last hits by ${m.minute}:00: ${m.last_hits}, goal $goal"
             text: "${m.last_hits} last hits at ${m.minute}:00, goal $goal"
             gap: (goal - m.last_hits).to_f64() / goal.to_f64()
         })
@@ -149,7 +158,7 @@ priv fn item_findings(p: Plan, older: [MatchRecord], r: MatchRecord, role: Role,
         if is_small(i.name) { continue }
         let label = item_label(i.name)
         if p.item_goal(role, r.hero, i.name) is .Some(by) {
-            if at > by { found.push(Finding { topic: .Items, text: "$label at ${time_text(at)}, goal ${time_text(by)}", gap: (at - by).to_f64() / std.num.max(by, 60).to_f64() }) }
+            if at > by { found.push(Finding { topic: .Items, aim: "Earlier $label: ${time_text(at)}, goal ${time_text(by)}", text: "$label at ${time_text(at)}, goal ${time_text(by)}", gap: (at - by).to_f64() / std.num.max(by, 60).to_f64() }) }
             continue
         }
         // Without a goal, compare with earlier matches on the same hero.
@@ -160,7 +169,7 @@ priv fn item_findings(p: Plan, older: [MatchRecord], r: MatchRecord, role: Role,
         }
         if count < 3 { continue }
         let usual = sum / count
-        if at > usual + 120 { found.push(Finding { topic: .Items, text: "$label at ${time_text(at)}, your average ${time_text(usual)}", gap: (at - usual).to_f64() / std.num.max(usual, 60).to_f64() }) }
+        if at > usual + 120 { found.push(Finding { topic: .Items, aim: "Earlier $label: ${time_text(at)}, your average ${time_text(usual)}", text: "$label at ${time_text(at)}, your average ${time_text(usual)}", gap: (at - usual).to_f64() / std.num.max(usual, 60).to_f64() }) }
     }
 }
 
@@ -194,7 +203,8 @@ priv fn rune_findings(runes: [Chance], role: Role, mut found: Vec<Finding>) {
     if chances == 0 || taken * 2 >= chances { return }
     let gap = (chances - taken).to_f64() / chances.to_f64() * 0.5
     let what = if role == .Mid { "power runes" } else { "Wisdom Shrines" }
-    found.push(Finding { topic: .Runes, text: "$taken of $chances $what from ${time_text(runes[0].at)} to ${time_text(runes[runes.len() - 1].at)}", gap })
+    let text = "$taken of $chances $what from ${time_text(runes[0].at)} to ${time_text(runes[runes.len() - 1].at)}"
+    found.push(Finding { topic: .Runes, aim: "More $what: ${text.replace(" $what", "")}", text, gap })
 }
 
 /// What `a` shows the player did. More than one can hold.
@@ -204,7 +214,7 @@ pub fn AfterRune.choices(a: AfterRune) -> str {
     if a.kills + a.assists > 0 { out.push("Gank or fight") }
     if a.tower_damage > 0 { out.push("Pressure") }
     if a.last_hits >= 10 { out.push("Farm") }
-    if out.is_empty() { "None of the options" } else { std.text.join(out, " + ") }
+    if out.is_empty() { "Nothing from the plan" } else { std.text.join(out, " + ") }
 }
 
 /// Which group of deaths this belongs to, for hiding groups the player disagrees with. `.None`
@@ -218,7 +228,7 @@ pub fn Death.kind(d: Death) -> Option<str> {
 }
 
 /// Up to three avoidable deaths, the ones that cost the most time, in order of time.
-priv fn moments(r: MatchRecord, hidden: [str]) -> Vec<Moment> {
+priv fn moments(r: MatchRecord, hidden: [str], fine: [i64]) -> Vec<Moment> {
     let picked: Vec<Death> = []
     for d in r.falls {
         let .Some(kind) = d.kind() else { continue }
@@ -230,7 +240,7 @@ priv fn moments(r: MatchRecord, hidden: [str]) -> Vec<Moment> {
     picked.truncate(3)
     picked.sort_by { a, b => a.at.cmp(b.at) }
     let out: Vec<Moment> = []
-    for d in picked { out.push(Moment { at: d.at, kind: d.kind() ?? "", facts: d.describe() }) }
+    for d in picked { out.push(Moment { at: d.at, kind: d.kind() ?? "", facts: d.describe(), fine: fine.find_index { at => at == d.at } is .Some(_) }) }
     out
 }
 
@@ -244,6 +254,13 @@ priv fn Death.describe(d: Death) -> Vec<str> {
     if d.gold is .Some(gold) { out.push("$gold gold in hand") }
     if d.ready.len() > 0 { out.push("Off cooldown: ${std.text.join(d.ready.map { a => item_label(a) }, ", ")}") }
     if d.lasted is .Some(s) { out.push("$s seconds dead") }
+    out
+}
+
+/// The times of the deaths in a match that the player marked as no mistake.
+pub fn fine_deaths(notes: [Note], id: str) -> Vec<i64> {
+    let out: Vec<i64> = []
+    for n in notes { if n.id == id && n.mistake == Option<bool>.Some(false) { out.push(n.at) } }
     out
 }
 
