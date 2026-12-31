@@ -3,7 +3,7 @@ namespace dota_pt
 
 const API: str = "https://api.opendota.com/api"
 /// OpenDota limits the requests from one address, by the minute and by the day.
-const LIMIT_REACHED: str = "OpenDota has a limit on requests, and it is used up for now. Try again later today or tomorrow"
+const LIMIT_REACHED: str = "OpenDota has a limit on requests, and it is used up for now. Try again later today or tomorrow."
 const PORTRAITS: str = "https://cdn.cloudflare.steamstatic.com/apps/dota2/images/dota_react/heroes"
 /// How many past matches to list, and how many of them to read in detail in one run. OpenDota
 /// allows 60 requests a minute without a key.
@@ -250,8 +250,8 @@ priv fn curl(program: str, path: str, method: str) -> str needs { std.sys.Proces
     let cmd = std.sys.command(program)
     for a in ["--silent", "--show-error", "--fail", "--proto", "=https", "--max-time", "60", "--request", method.clone(), "$API/$path"] { std.sys.arg(mut cmd, a) }
     let done = std.sys.Process.run(cmd) catch {
-        std.sys.Nonzero { output } => fail ImportFailed { why: if output.stderr.contains(" 429") { LIMIT_REACHED } else { "OpenDota did not answer: ${output.stderr.trim()}" } }
-        std.sys.IoError { kind, .. } => fail ImportFailed { why: "could not start $program: $kind" }
+        std.sys.Nonzero { output } => fail ImportFailed { why: curl_trouble("OpenDota", output.stderr) }
+        std.sys.IoError { kind, .. } => fail ImportFailed { why: "The program that downloads could not start: $program ($kind)." }
     }
     done.stdout.clone()
 }
@@ -262,15 +262,27 @@ priv fn curl_portraits(program: str, names: [str], folder: str) needs { std.sys.
     for a in ["--silent", "--show-error", "--fail", "--proto", "=https", "--max-time", "60", "--output", std.path.join(folder, "#1.png"), "$PORTRAITS/{${std.text.join(names.to_vec(), ",")}}.png"] { std.sys.arg(mut cmd, a) }
     let _done = std.sys.Process.run(cmd) catch {
         // A hero without a portrait must not stop the others.
-        std.sys.Nonzero { output } => if output.stderr.contains("404") { return } else { fail ImportFailed { why: "Valve's site did not answer: ${output.stderr.trim()}" } }
-        std.sys.IoError { kind, .. } => fail ImportFailed { why: "could not start $program: $kind" }
+        std.sys.Nonzero { output } => if output.stderr.contains("404") { return } else { fail ImportFailed { why: curl_trouble("Valve's site", output.stderr) } }
+        std.sys.IoError { kind, .. } => fail ImportFailed { why: "The program that downloads could not start: $program ($kind)." }
     }
+}
+
+/// What went wrong and what to do about it, from what curl wrote. It starts with its own number for
+/// the problem, as in `curl: (6) Could not resolve host`.
+fn curl_trouble(site: str, wrote: str) -> str {
+    if wrote.contains(" 429") { return LIMIT_REACHED }
+    if wrote.contains("(28)") { return "$site took too long to answer. Try again in a few minutes." }
+    if wrote.contains("error: 5") { return "$site has problems of its own right now. Try again in a few minutes." }
+    for n in ["(5)", "(6)", "(7)", "(35)", "(52)", "(55)", "(56)"] {
+        if wrote.contains(n) { return "$site could not be reached. Check your internet connection, then try again." }
+    }
+    "$site refused the request. curl wrote: ${wrote.trim()}"
 }
 
 /// Waits long enough to stay under 60 requests a minute.
 fn pace() needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.millis(1100)) }
 
-fn unreadable(what: str) -> ImportFailed { ImportFailed { why: "OpenDota's $what could not be read" } }
+fn unreadable(what: str) -> ImportFailed { ImportFailed { why: "OpenDota's $what could not be read. Try again later." } }
 
 priv fn damage_types() -> DamageTypes needs { Web } fails { ImportFailed } {
     let ability_text = fetch("constants/abilities")?
@@ -281,8 +293,8 @@ priv fn damage_types() -> DamageTypes needs { Web } fails { ImportFailed } {
 }
 
 /// Brings the player's matches into `dir`. Can be run again to add more.
-pub fn import_matches(friend_id: i64, dir: str, patches: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, Web } fails { ImportFailed, std.sys.IoError } {
-    say("Reading your last $LISTED matches from OpenDota...")
+pub fn import_matches(friend_id: i64, dir: str, patches: str) needs { std.sys.Clock, std.sys.Fs, Teller, Web } fails { ImportFailed, std.sys.IoError } {
+    say("Asking OpenDota for your last $LISTED matches")
     let hero_text = fetch("heroes")?
     let heroes = std.json.decode<Vec<HeroName>>(hero_text) catch { std.json.Bad { .. } => fail unreadable("hero list") }
     let patch_text = fetch("constants/patch")?
@@ -293,13 +305,15 @@ pub fn import_matches(friend_id: i64, dir: str, patches: str) needs { std.sys.Cl
         std.json.Bad { .. } => fail unreadable("match list")
     }
     if listed.is_empty() {
-        fail ImportFailed { why: "OpenDota has no matches for friend ID $friend_id. In Dota, turn on Settings > Options > Advanced > Expose Public Match Data. New matches show up after that" }
+        fail ImportFailed { why: "OpenDota has no matches for friend ID $friend_id. If the ID is right, turn on Settings > Options > Advanced > Expose Public Match Data in Dota. Matches you play after that show up." }
     }
     write_whole(patches, std.json.encode(patch_list))?
     let types = damage_types()?
     let today = std.sys.Clock.wall().ns / 1_000_000_000
     let (detailed, waiting, requested) = (0u64, 0u64, 0u64)
-    for m in listed {
+    for i in 0..listed.len() {
+        let m = listed[i].clone()
+        Teller.tell("Reading match ${i + 1} of ${listed.len()}", i.to_i64(), listed.len().to_i64())
         let r = open_record(dir, MatchRecord { id: "${m.match_id}" })
         let named = heroes.find_index { h => h.id == m.hero_id }
         let hero = if named is .Some(i) { heroes[i].name.replace("npc_dota_hero_", "") } else { "" }
@@ -307,7 +321,6 @@ pub fn import_matches(friend_id: i64, dir: str, patches: str) needs { std.sys.Cl
         if m.lane_role is .Some && r.facts is .None {
             if detailed < DETAILED {
                 detailed = detailed + 1
-                say("  Match $detailed: ${m.match_id}")
                 pace()
                 let detail_text = fetch("matches/${m.match_id}")?
                 let detail = std.json.decode<Detail>(detail_text) catch { std.json.Bad { .. } => fail unreadable("match ${m.match_id}") }
@@ -323,7 +336,6 @@ pub fn import_matches(friend_id: i64, dir: str, patches: str) needs { std.sys.Cl
         }
         save_record(dir, r)?
     }
-    say("Imported ${listed.len()} matches, $detailed of them with last hits per minute and items.")
-    if requested > 0 { say("Asked OpenDota to read $requested more replays. Run this again in about 10 minutes to add their details.") }
-    if waiting > 0 { say("$waiting more have details. Run this again to add them.") }
+    let more = if waiting > 0 { " $waiting more have details. Import again to add them." } else if requested > 0 { " OpenDota now reads $requested more replays. Import again in about 10 minutes to add their details." } else { "" }
+    say("Imported ${listed.len()} matches, $detailed of them with new details such as last hits and items.$more")
 }

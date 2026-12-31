@@ -11,12 +11,23 @@ pub struct PageData {
     reviews: Vec<Review> = []
     notes: Vec<Note> = []
     hidden: Vec<str> = []
+    /// What could not be read, or empty.
+    trouble: str = ""
 }
 
-/// Reads the files in `dir`.
-pub fn page_data(dir: str) -> PageData needs { std.sys.Fs } fails { BadSettings, std.sys.IoError } {
-    let plan = parse_plan(load_or_create(std.path.join(dir, "plan.toml"), DEFAULT_PLAN)?)?
-    let records = load_records(std.path.join(dir, "matches"))?
+fn unread(path: str, kind: str) -> str { "$path could not be read ($kind). Close other programs that use it, then open this window again." }
+
+/// Reads the files in `dir`. One that cannot be read leaves the others as they are: the plan stays
+/// the one from `before`, and the matches are left out.
+pub fn page_data(dir: str, before: Plan) -> PageData needs { std.sys.Fs } {
+    let trouble = ""
+    let plan = try { parse_plan(load_or_create(std.path.join(dir, "plan.toml"), DEFAULT_PLAN)?)? } catch {
+        BadSettings { why } => { trouble = why.clone(); before.clone() }
+        std.sys.IoError { path, kind } => { trouble = unread(path, "$kind"); before.clone() }
+    }
+    let records = load_records(std.path.join(dir, "matches")) catch {
+        std.sys.IoError { path, kind } => { trouble = unread(path, "$kind"); [] }
+    }
     let pools = load_pools(std.path.join(dir, "pools.json"))
     let notes = load_notes(std.path.join(dir, "notes.json"))
     let mine = plan.heroes.map { h => h.hero.clone() }
@@ -28,7 +39,7 @@ pub fn page_data(dir: str) -> PageData needs { std.sys.Fs } fails { BadSettings,
         if records[i].facts is .None && records[i].falls.is_empty() { continue }
         reviews.push(review(plan, records.view_of()[i + 1..records.len()], records[i], hidden, fine_deaths(notes, records[i].id)))
     }
-    PageData { plan, records, patches: load_patches(std.path.join(dir, "patches.json")), mine, heroes: load_heroes(std.path.join(dir, "heroes.json")), pools, reviews, notes, hidden }
+    PageData { plan, records, patches: load_patches(std.path.join(dir, "patches.json")), mine, heroes: load_heroes(std.path.join(dir, "heroes.json")), pools, reviews, notes, hidden, trouble }
 }
 
 /// The patches from the last import, or the ones known when this was written.

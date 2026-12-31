@@ -5,12 +5,15 @@ namespace dota_pt
 /// One hero to pick, with the enemies and teammates that speak for and against it.
 pub struct Card { name: str, chance: str, best: bool, reasons: Vec<(str, str)> }
 
+/// On a card that no pick speaks for or against, so that it does not look unfinished.
+const NO_REASON: str = "No strong matchup"
+
 pub struct Help { title: str, picks: str, cards: Vec<Card> }
 
 const CARDS: u64 = 4
 /// The largest the strip gets. It is lower while there is less to say, but not over the open grid,
 /// which would move.
-const HELPER: ui.Size = ui.Size { w: 756.0, h: 127.0 }
+const HELPER: ui.Size = ui.Size { w: 820.0, h: 127.0 }
 const HELPER_PAD: f32 = 10.0
 const NAME_HIGH: f32 = 23.0
 const REASON_HIGH: f32 = 17.0
@@ -31,12 +34,15 @@ pub fn Desk.help(d: Desk) -> Option<Help> {
     judged.truncate(CARDS)
     if judged.is_empty() { return .None }
     let room = card_width(judged.len()) - 80.0
+    // Without the matchups, there is nothing to say about a pick.
+    let compared = !d.draft.is_empty() && d.data.heroes.pairs.matches > 0
     let cards: Vec<Card> = []
     for j in judged {
         let reasons: Vec<(str, str)> = []
         for (label, names) in [("Good vs", j.beats.clone()), ("Weak vs", j.loses_to.clone()), ("Good with", j.suits.clone()), ("Weak with", j.clashes.clone())] {
             if !names.is_empty() && reasons.len() < REASONS { reasons.push((label.clone(), short_list(names, room))) }
         }
+        if reasons.is_empty() && compared { reasons.push((NO_REASON.clone(), "")) }
         // The percentage compares the player's heroes, so it says nothing about a single one.
         cards.push(Card { name: j.label.clone(), chance: if mine.is_empty() { percent(j.chance) } else { "" }, best: judged[0].chance - j.chance < EVEN, reasons })
     }
@@ -53,13 +59,16 @@ pub fn Desk.help(d: Desk) -> Option<Help> {
     let with = if friends.is_empty() { "" } else { "With ${short_list(friends, if lane.is_empty() { space } else { space * 0.35 })}" }
     let against = if lane.is_empty() { "" } else { "Against ${short_list(lane, if friends.is_empty() { space - 50.0 } else { space * 0.48 })}" }
     .Some(Help {
-        title: if !mine.is_empty() { "Your hero" } else if whose { "Heroes for $role" } else { "Your $role heroes" }, cards
+        title: if !mine.is_empty() { "Your hero" } else if whose { "Heroes for $role (estimates)" } else { "Your $role heroes (estimates)" }, cards
         picks: if d.data.heroes.pairs.matches == 0 { "To compare matchups, download the hero results in Settings" } else if lane.is_empty() && friends.is_empty() { "No other picks yet" } else if lane.is_empty() || friends.is_empty() { "$against$with" } else { "$against. $with" }
     })
 }
 
-/// As many names as fit, at least one, and how many are left out, such as `Axe, Io +2`,
-/// with `more` after the number.
+/// The fewest letters of a name that is cut short.
+const NAME_LEAST: u64 = 6
+
+/// As many names as fit and how many are left out, such as `Axe, Io +2`, with `more` after the
+/// number. A first name that is too long itself is cut short, so that the number still shows.
 pub fn short_list(names: [str], width: f32, more: str = "") -> str {
     // At 13 pt a letter takes about this much.
     let most = (width / 6.4).to_u64()
@@ -68,7 +77,12 @@ pub fn short_list(names: [str], width: f32, more: str = "") -> str {
         all = if i == 0 { names[0].clone() } else { "$all, ${names[i]}" }
         let left = names.len() - i - 1
         let line = if left == 0 { all.clone() } else { "$all +$left$more" }
-        if i > 0 && line.len() > most { break }
+        if line.len() > most {
+            if i > 0 { break }
+            let rest = line.len() - names[0].len()
+            let keep = std.num.max(if most > rest + 1 { most - rest - 1 } else { 0 }, NAME_LEAST)
+            if left > 0 && keep < names[0].len() { return "${names[0][0..keep].trim()}…${line[names[0].len()..line.len()]}" }
+        }
         out = move line
     }
     out
@@ -117,9 +131,10 @@ priv fn draw_card(c: Card, at: u64, cards: u64, high: f32, mut v: ui.View<Msg>) 
 
 /// Opens the grid and closes it again.
 priv fn add_button(open: bool, mut v: ui.View<Msg>) {
+    // Solid, so that the label can be read over a bright part of Dota too.
     let style = v.style(ui.Style {
         font: ui.Font.aligned(13.0, ui.FACE_MEDIUM, .Center), pad: ui.Insets.xy(8.0, 4.0), radius: 5.0, color: .Some(white())
-        bg: .Some(ui.Color.from_rgb(0xffffff, 0.16)), hover_bg: .Some(ui.Color.from_rgb(0xffffff, 0.28)), pressed_bg: .Some(ui.Color.from_rgb(0xffffff, 0.38))
+        bg: .Some(ui.Color.from_rgb(0x3a424d, 1.0)), hover_bg: .Some(ui.Color.from_rgb(0x4b5562, 1.0)), pressed_bg: .Some(ui.Color.from_rgb(0x5b6675, 1.0))
     })
     v.button_box("add", if open { "Done" } else { "Add picks" }, .Fixed(ADD_WIDE), .Fixed(ADD_HIGH), style, .Do(.Grid(!open)))
 }

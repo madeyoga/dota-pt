@@ -96,10 +96,11 @@ pub fn parse_heroes(stats: str, lanes: [str]) -> Vec<Hero> fails { std.json.Bad 
 
 /// Downloads what is missing or old. The file is saved in between, so an interrupted download
 /// continues where it stopped.
-pub fn update_heroes(path: str, friend_id: i64) needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, Web } fails { ImportFailed, std.sys.IoError } {
+pub fn update_heroes(path: str, friend_id: i64) needs { std.sys.Clock, std.sys.Fs, Teller, Web } fails { ImportFailed, std.sys.IoError } {
     let now = std.sys.Clock.wall().ns / 1_000_000_000
     let data = load_heroes(path)
     if !data.has_heroes(now) {
+        say("Downloading the win rates of all heroes")
         let stats = fetch("heroStats")?
         // OpenDota cuts the full list short, so ask for one lane at a time.
         let lanes: Vec<str> = []

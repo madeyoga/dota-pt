@@ -37,7 +37,16 @@ struct App {
     grip_y: f32 = 0.0
     /// The text shown when pointing at the tray icon.
     tip: str = ""
+    /// The match that ended since the window was last open.
+    played: str = ""
+    /// How many refreshes the overlay has had nothing new to say outside a match.
+    idle: u64 = 0
+    /// The control that had the keyboard at the last look.
+    reached: ui.Id = ui.Id.none()
 }
+
+/// Outside a match, the overlay goes away after this many refreshes: 20 seconds.
+const IDLE_SHOWN: u64 = 200
 
 struct Hud {
     status: Status = .NoData
@@ -98,7 +107,7 @@ fn declare_windows(a: App, mut sh: ui.app.Shell<Win, Msg>) {
         // The same window as the overlay's, because another one takes 25 MB more.
         let (at, size) = a.helper_box()
         sh.window_with(.Overlay, "dota-pt overlay", above(size, at.x, at.y, true, !a.ours))
-    } else if a.desk.overlay && (!a.desk.open || h.status is .Playing(_)) {
+    } else if a.desk.overlay && (h.status is .Playing(_) || (!a.desk.open && a.idle < IDLE_SHOWN)) {
         // It is above every window, so without a match it would only cover ours.
         sh.window_with(.Overlay, "dota-pt overlay", above(h.size, h.x, h.y, true, true))
     }
@@ -123,13 +132,18 @@ fn gray() -> ui.Color { ui.Color.from_rgb(0x9aa4b2, 1.0) }
 /// Only for what needs attention: in the overlay, in the window and in its graphs.
 fn amber() -> ui.Color { ui.Color.from_rgb(0xffc857, 1.0) }
 
+pub const WAITING: str = "Waiting for Dota"
+
+/// What Dota is up to, in the same words in the overlay, the window and the tray.
+fn Hud.says(h: Hud) -> str { match h.status { .NoData => WAITING, .NoMatch => if h.picking { "Picking heroes" } else { "No match" }, .Playing(_) => "In a match" } }
+
 fn draw(h: Hud, mut v: ui.View<Msg>) {
     // Dark enough to read gray text over snow and spells.
     let panel = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x0b0f14, 0.8)), radius: 8.0 })
     let .Playing(c) = h.status else {
         v.col("window", ui.Box { h: .Fill }) { mut v =>
             v.col("idle", ui.Box { w: .Hug, style: panel, pad: ui.Insets.xy(10.0, PAD) }) { mut v =>
-                say_line(mut v, "why", if h.status is .NoData { "Waiting for Dota" } else if h.picking { "Picking heroes" } else { "No match" }, 15.0, ui.FACE_REGULAR, soft())
+                say_line(mut v, "why", h.says(), 15.0, ui.FACE_REGULAR, soft())
             }
         }
         return
@@ -157,7 +171,8 @@ fn draw(h: Hud, mut v: ui.View<Msg>) {
             }
             if h.last_hits is .Some(have) {
                 let goal = if role is .Some(r) { goal_range_at(h.plan, h.records, r, h.hero, c.seconds) } else { Option<(i64, i64)>.None }
-                let want = if goal is .Some(g) { if g.1 > g.0 { "${g.0}-${g.1}" } else { "${g.0}" } } else { "" }
+                // A goal of nothing would only be one more number to read.
+                let want = if goal is .Some(g) && g.1 > 0 { if g.1 > g.0 { "${g.0}-${g.1}" } else { "${g.0}" } } else { "" }
                 against(mut v, Score { name: "CS", have: "$have", goal: want, behind: goal is .Some(g) && is_behind(have, g.0, c.seconds) }, live)
             }
             if h.net_worth is .Some(have) {
@@ -218,9 +233,9 @@ const SETTLED: u64 = 3
 fn refresh(mut a: App, feed: std.sync.Shared<std.sync.Mutex<Feed>>, jobs: std.sync.Shared<std.sync.Mutex<Jobs>>) -> bool needs { std.sys.Clock, std.sys.Fs, ScreenSys, TraySys } {
     let now = std.sys.Clock.now()
     let was_picking = a.hud.picking
-    let was = a.hud.status
+    let (was, said) = (a.hud.status, a.hud.says())
     a.shown = if a.desk.open { a.shown + 1 } else { 0 }
-    let (line, open, draft) = std.sync.Shared.with_mutex(feed, { mut f =>
+    let (line, trouble, open, draft, played) = std.sync.Shared.with_mutex(feed, { mut f =>
         a.hud.status = f.state.status(now)
         if a.hud.hero != f.state.hero { a.hud.hero = f.state.hero.clone() }
         a.hud.last_hits = f.state.last_hits
@@ -229,17 +244,20 @@ fn refresh(mut a: App, feed: std.sync.Shared<std.sync.Mutex<Feed>>, jobs: std.sy
         let open = f.open
         f.open = false
         a.hud.picking = f.state.draft.picking
-        let lines: Vec<str> = [f.line.clone(), f.state.draft.said(), f.trouble.clone()]
+        let lines: Vec<str> = [f.line.clone(), f.state.draft.said()]
         lines.retain { x => !x.is_empty() }
-        (std.text.join(lines, "\n"), open, if f.state.draft == a.desk.live { Option<Draft>.None } else { Option<Draft>.Some(f.state.draft.clone()) })
+        (std.text.join(lines, "\n"), f.trouble.clone(), open, if f.state.draft == a.desk.live { Option<Draft>.None } else { Option<Draft>.Some(f.state.draft.clone()) }, f.record.id.clone())
     })
     if draft is .Some(live) { a.desk.follow(live) }
-    let (busy, job, job_line, ended) = std.sync.Shared.with_mutex(jobs, { j => (j.busy || j.want is .Some(_), j.job, j.line.clone(), j.ended) })
-    if a.desk.dota_line != line || a.desk.job_line != job_line || a.desk.busy != busy {
+    let says = a.hud.says()
+    a.idle = if says == said && a.hud.status is .NoData | .NoMatch { a.idle + 1 } else { 0 }
+    let (download, ended) = std.sync.Shared.with_mutex(jobs, { j => (j.now.clone(), j.ended) })
+    if a.desk.dota_line != line || a.desk.trouble != trouble || a.desk.dota_now != says || a.desk.download != download {
         a.desk.dota_line = move line
-        a.desk.job_line = move job_line
-        a.desk.busy = busy
-        a.desk.job = job
+        a.desk.trouble = move trouble
+        a.desk.dota_now = says.clone()
+        a.desk.connected = a.hud.status is .NoMatch | .Playing(_)
+        a.desk.download = move download
         a.desk.rev = a.desk.rev + 1
     }
     if a.ended != ended {
@@ -249,7 +267,8 @@ fn refresh(mut a: App, feed: std.sync.Shared<std.sync.Mutex<Feed>>, jobs: std.sy
     }
     // A match that just ended belongs in the history.
     if a.desk.open && was is .Playing(_) && a.hud.status is .NoMatch { a.desk.load(); a.desk.build() }
-    let tip = match a.hud.status { .NoData => "dota-pt: no data from Dota", .NoMatch => if a.hud.picking { "dota-pt: picking heroes" } else { "dota-pt: connected, no match" }, .Playing(_) => "dota-pt: in a match" }
+    if was is .Playing(_) && !(a.hud.status is .Playing(_)) { a.played = move played }
+    let tip = "dota-pt: $says"
     if tip != a.tip { TraySys.tip(tip); a.tip = move tip }
     a.desk.tick(now)
     if a.hud.picking {
@@ -316,6 +335,53 @@ fn show_art(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { std.sys.Fs, ui.W
     r.invalidate(.Overlay)
 }
 
+/// Scrolls the control the keyboard went to into view, which the toolkit leaves to the app.
+fn reveal(mut r: ui.app.Runner<Win, Msg>, mut a: App) {
+    let .Some(at) = r.find_slot(.Desk) else { return }
+    let leased = r.take_slot(at)
+    let moved = false
+    if move leased is .Some(slot) {
+        defer r.restore_slot(at, move slot)
+        let here = slot.session.scene.eph.focus
+        if here != a.reached {
+            a.reached = here
+            if !here.is_none() && !slot.session.scene.eph.pointer_focus { a.desk.reveal = .Some(here) }
+        }
+        if a.desk.to_top {
+            a.desk.to_top = false
+            moved = scroll_to(mut slot.session.scene, ui.key("window").child(Page.Review.label()).child("page"))
+        }
+        if a.desk.reveal is .Some(id) && slot.session.scene.rect_of(id) is .Some(_) {
+            a.desk.reveal = .None
+            moved = scroll_to(mut slot.session.scene, id)
+        }
+    }
+    if moved { r.invalidate(.Desk) }
+}
+
+/// Moves each scrolling part around a control by as little as needed. Returns whether any moved.
+priv fn scroll_to(mut s: ui.Scene<Msg>, id: ui.Id) -> bool {
+    let (.Some(box), .Some(node)) = (s.rect_of(id), s.slab.v.decl.find(id)) else { return false }
+    let (y, moved, up) = (box.y, false, s.slab.v.decl.parent[node.to_u64()])
+    while up != ui.NO_NODE {
+        let around = s.slab.v.decl.id[up.to_u64()]
+        if s.slab.v.decl.kind[up.to_u64()] is .Scroll && s.rect_of(around) is .Some(view) && s.scroll_range_of(around) is .Some(range) {
+            let (above, below) = (y - REVEAL_ROOM - view.y, y + box.h + REVEAL_ROOM - view.y - view.h)
+            let by = if above < 0.0 { above } else if below > 0.0 { below } else { 0.0f32 }
+            if by != 0.0 {
+                let before = s.scroll_of(around)
+                if s.eph.scroll_by(around, by, range.most, s.now_ns) { moved = true }
+                y = y - (s.scroll_of(around) - before)
+            }
+        }
+        up = s.slab.v.decl.parent[up.to_u64()]
+    }
+    moved
+}
+
+/// Space to leave around a control that was scrolled into view.
+const REVEAL_ROOM: f32 = 8.0
+
 /// Where the names below the pick bar end, as a share of the screen's height.
 const BELOW_BAR: f32 = 0.09
 
@@ -346,13 +412,15 @@ fn drag(mut a: App, id: Win, kind: ui.DragKind) needs { std.sys.Fs, ScreenSys } 
 
 fn save(mut a: App) needs { std.sys.Fs } {
     let saved: Option<()> = try save_settings(a.config, a.settings)
-    if saved is .None { a.desk.error = "Could not save ${a.config}" }
+    if saved is .None { a.desk.error = "The change works until you quit, but it could not be saved in ${a.config}. Check that the file can be written to." }
 }
 
-/// Opens the window without a page in mind: the comparison while heroes are being picked.
+/// Opens the window without a page in mind: the comparison while heroes are being picked, and after
+/// a match its review.
 fn show_any(mut a: App) needs { std.sys.Clock, std.sys.Fs, TraySys } {
-    let page = if a.hud.picking { Page.Heroes } else if a.desk.open { a.desk.page } else { Page.History }
+    let (page, played) = (if a.hud.picking { Page.Heroes } else if a.desk.open { a.desk.page } else { Page.History }, a.played.clone())
     show(mut a, page)
+    if page is .History && a.desk.newest_is(played) { a.desk.show(.Review) }
 }
 
 /// Opens the window on a page, or brings the open one to the front.
@@ -360,6 +428,7 @@ fn show(mut a: App, page: Page) needs { std.sys.Clock, std.sys.Fs, TraySys } {
     a.desk.setup = check_setup(a.settings, a.steam)
     if a.desk.open { TraySys.raise() }
     a.desk.show(page)
+    a.played = ""
 }
 
 fn toggle_overlay(mut a: App) needs { TraySys } {
@@ -370,7 +439,33 @@ fn toggle_overlay(mut a: App) needs { TraySys } {
 
 fn start_job(a: App, jobs: std.sync.Shared<std.sync.Mutex<Jobs>>, job: Job) {
     let (friend_id, portraits) = (a.settings.friend_id, a.settings.read_screen || a.settings.helper)
-    std.sync.Shared.with_mutex(jobs, { mut j => if !j.busy { j.want = .Some(job); j.friend_id = friend_id; j.portraits = portraits } })
+    std.sync.Shared.with_mutex(jobs, { mut j =>
+        if j.now.busy { return }
+        j.want = .Some(job)
+        j.friend_id = friend_id
+        j.portraits = portraits
+        j.now = Progress { job, busy: true, line: "Starting" }
+    })
+}
+
+/// Uses timers.toml and plan.toml as they are now, or says what is wrong and keeps the ones before.
+fn reload(mut a: App, feed: std.sync.Shared<std.sync.Mutex<Feed>>) needs { std.sys.Clock, std.sys.Fs } {
+    a.desk.reloaded = ""
+    a.desk.error = try {
+        let timers = parse_timers(load_or_create(std.path.join(a.desk.dir, "timers.toml"), DEFAULT_TIMERS)?)?
+        let plan = parse_plan(load_or_create(std.path.join(a.desk.dir, "plan.toml"), DEFAULT_PLAN)?)?
+        std.sync.Shared.with_mutex(feed, { mut f => f.plan = plan.clone() })
+        a.hud.timers = move timers
+        a.hud.plan = move plan
+        fit(mut a.hud)
+        a.desk.load()
+        a.desk.build()
+        a.desk.reloaded = "Both files are in use now."
+        a.desk.error.clone()
+    } catch {
+        BadSettings { why } => "Nothing was changed. $why"
+        std.sys.IoError { path, kind } => "Nothing was changed. $path could not be read ($kind)."
+    }
 }
 
 /// Does what the window asked of the rest of the app. Returns whether to quit.
@@ -380,18 +475,33 @@ fn grant(mut a: App, wish: Wish, feed: std.sync.Shared<std.sync.Mutex<Feed>>, jo
         .Quit => return true
         .CheckSetup => {}
         .ToggleOverlay => toggle_overlay(mut a)
-        .OpenFolder => { if !open_file(a.desk.dir) { a.desk.error = "Could not open ${a.desk.dir}" } }
+        .OpenFolder => { if !open_file(a.desk.dir) { a.desk.error = "The folder could not be opened from here. It is ${a.desk.dir}" } }
         .Record(on) => {
             a.desk.recording = if on { std.path.join(a.desk.dir, "recording-${std.sys.Clock.wall().ns / 1_000_000_000}.jsonl") } else { "" }
             let path = a.desk.recording.clone()
             std.sync.Shared.with_mutex(feed, { mut f => f.recording = path.clone(); f.trouble = "" })
         }
         .Start(job) => {
-            if a.desk.friend_id() > 0 { a.settings.friend_id = a.desk.friend_id() }
+            if a.desk.friend_id() > 0 {
+                a.settings.friend_id = a.desk.friend_id()
+                a.desk.friend_typed = "${a.settings.friend_id}"
+            }
             start_job(a, jobs, job)
         }
+        .StopJob => std.sync.Shared.with_mutex(jobs, { mut j => j.now.halted = j.now.busy })
+        .Reload => reload(mut a, feed)
         .ShowHelper(on) => a.settings.helper = on
         .Move(on) => if on { place_helper(mut a) }
+        .StandardPlaces => {
+            let usual = Settings { token: "" }
+            a.settings.x = usual.x
+            a.settings.y = usual.y
+            a.settings.helper_at = .None
+            a.hud.x = usual.x
+            a.hud.y = usual.y
+            place_helper(mut a)
+            save(mut a)
+        }
         .ReadScreen(on) => {
             a.settings.read_screen = on
             a.desk.read_screen = on
@@ -412,13 +522,13 @@ fn grant(mut a: App, wish: Wish, feed: std.sync.Shared<std.sync.Mutex<Feed>>, jo
                 a.settings.dota = dir.clone()
                 a.desk.folder_typed = ""
                 a.desk.error = ""
-            } else { a.desk.error = "Dota is not in that folder." }
+            } else { a.desk.error = "Dota is not in that folder. Its folder is usually called \"dota 2 beta\"." }
         }
         .WriteGsi | .RemoveGsi => {
             if a.desk.setup.folders.len() != 1 { return false }
             let dota = a.desk.setup.folders[0].clone()
             let done: Option<()> = try { if wish is .WriteGsi { write_gsi(a.settings, dota)? } else { remove_gsi(dota)? } }
-            a.desk.error = if done is .None { "Could not change ${gsi_path(dota)}" } else { "" }
+            a.desk.error = if done is .None { "${gsi_path(dota)} could not be changed. Close Dota, then try again." } else { "" }
         }
     }
     if wish is .UseRole(_) | .Start(_) | .UseFolder | .ShowHelper(_) | .ReadScreen(_) { save(mut a) }
@@ -428,19 +538,18 @@ fn grant(mut a: App, wish: Wish, feed: std.sync.Shared<std.sync.Mutex<Feed>>, jo
 }
 
 fn run(move app: App, listener: std.os.Fd) needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.tasks.Tasks, ScreenSys, TraySys, ui.WindowHost, Web } fails { std.sys.IoError } {
-    let feed = std.sync.Shared.new_mutex<Feed>(Feed { usual: app.hud.usual, read_screen: app.settings.read_screen })
+    let feed = std.sync.Shared.new_mutex<Feed>(Feed { usual: app.hud.usual, plan: app.hud.plan.clone(), read_screen: app.settings.read_screen })
     defer std.sync.Shared.release_mutex(move feed)
     let jobs = std.sync.Shared.new_mutex<Jobs>(Jobs {})
     defer std.sync.Shared.release_mutex(move jobs)
     let stop = std.sync.Atomic.new(false)
-    let plan = app.hud.plan.clone()
     let token = app.settings.token.clone()
     let dir = app.desk.dir.clone()
     let tray = TraySys.open() == 1
     scope {
         let server = fork {
             try {
-                provide { Gsi(feed.share(), token.clone(), Saver { dir: std.path.join(dir, "matches"), plan: plan.clone() }) } {
+                provide { Gsi(feed.share(), token.clone(), std.path.join(dir, "matches")) } {
                     http.serve_on(listener, http.ServeOptions { tick_ms: .Some(100), drain_ms: 100 }) { _ms =>
                         if stop.load(.Acquire) { http.TickAction.Stop } else { http.TickAction.Continue }
                     }?
@@ -479,9 +588,12 @@ fn run(move app: App, listener: std.os.Fd) needs { std.sys.Env, std.sys.Fs, std.
                     }
                 }
                 // A window that is still opening has no field to go to.
-                if a.shown > SETTLED && a.desk.focus is .Some(side) { cmds.focus(field_id(side)); a.desk.focus = .None }
+                if a.shown > SETTLED && a.desk.focus is .Some(id) { cmds.focus(id); a.desk.focus = .None }
             },
-        ) { show_art(mut r, mut app) }
+        ) {
+            show_art(mut r, mut app)
+            reveal(mut r, mut app)
+        }
         std.sync.Shared.with_mutex(feed, { mut f => f.closing = true })
         r.close()
         TraySys.close()
@@ -512,7 +624,8 @@ fn start() needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.
         timers: parse_timers(load_or_create(std.path.join(dir, "timers.toml"), DEFAULT_TIMERS)?)?
         plan: parse_plan(load_or_create(std.path.join(dir, "plan.toml"), DEFAULT_PLAN)?)?
         usual: settings.role
-        records: load_records(std.path.join(dir, "matches"))?
+        // The window says when they cannot be read. The timers work without them.
+        records: load_records(std.path.join(dir, "matches")) catch { std.sys.IoError { .. } => [] }
         width: 0.0
         size: ui.Size.new(0.0, 0.0)
         x: settings.x
@@ -520,9 +633,11 @@ fn start() needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.
     }
     fit(mut hud)
     let steam = steam_folders()
+    let accounts = dota_accounts(steam)
     let desk = Desk {
-        dir, usual: settings.role, role_asked: settings.role_asked, helper: settings.helper, read_screen: settings.read_screen, accounts: dota_accounts(steam)
-        friend_typed: if settings.friend_id > 0 { "${settings.friend_id}" } else { "" }
+        dir, usual: settings.role, role_asked: settings.role_asked, helper: settings.helper, read_screen: settings.read_screen, accounts: accounts.clone()
+        // With one account on this computer, there is nothing to ask.
+        friend_typed: if settings.friend_id > 0 { "${settings.friend_id}" } else if accounts.len() == 1 { "${accounts[0]}" } else { "" }
         port_note: if settings.port == port { "" } else { "Another program uses port $port, so dota-pt now uses ${settings.port}." }
     }
     let app = App { hud: move hud, desk: move desk, settings: move settings, config, steam }
@@ -542,7 +657,7 @@ pub fn main() -> u8 {
                 "Bad settings: $why\n\nYour files are in ${std.path.parent(config ?? "") ?? ""}"
             }
             std.os.Errno { code } => "Could not create a token (error $code)."
-            std.sys.IoError { path, kind } => "$kind: $path"
+            std.sys.IoError { path, kind } => "$path could not be read or written ($kind). Close other programs that use it, then start dota-pt again."
         }
         TraySys.alert(std.bytes.of_str("dota-pt cannot run.\n\n$why").view_of())
         1

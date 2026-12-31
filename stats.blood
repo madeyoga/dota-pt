@@ -34,6 +34,12 @@ pub fn day_text(start: i64, offset: i64) -> str {
     "${d.day.to_u64()} ${months[d.month.to_u64() - 1]} ${d.year}"
 }
 
+/// The same, without the year when it is the one `now` is in.
+pub fn short_day_text(start: i64, offset: i64, now: i64) -> str {
+    let (day, today) = (day_text(start, offset), day_text(now, offset))
+    if start > 0 && day.ends_with(today[today.len() - 5..today.len()]) { day[0..day.len() - 5].clone() } else { move day }
+}
+
 /// `12345` as `12,345`.
 pub fn grouped(n: i64) -> str {
     let digits = "${if n < 0 { -n } else { n }}"
@@ -153,6 +159,11 @@ pub fn match_rows(records: [MatchRecord], picked: [u64], heroes: [Hero], days: [
     out
 }
 
+/// Something that speaks for or against a hero: what it is, and the effect it has with the games
+/// that come from, both empty for what a hero brings to the team.
+@derive(Eq, Show)
+pub struct Reason { what: str, effect: str = "", games: str = "" }
+
 /// How well a hero fits the picks so far.
 pub struct Judged {
     name: str
@@ -162,8 +173,8 @@ pub struct Judged {
     chance: f64
     /// What the matchups against the enemies alone add, in log odds.
     matchups: f64
-    good: Vec<str>
-    bad: Vec<str>
+    good: Vec<Reason>
+    bad: Vec<Reason>
     /// The enemies in `good` and in `bad`, and then the teammates.
     beats: Vec<str> = []
     loses_to: Vec<str> = []
@@ -267,15 +278,15 @@ fn judge(h: Hero, role: Role, rank: u64, draft: [Pick], needs: [(str, str)], dat
         if !s.friend { out.matchups = out.matchups + s.edge.shift }
         if std.f64.abs(s.edge.shift) <= (if s.friend { WORTH_SAYING_WITH } else { WORTH_SAYING }) { continue }
         let label = heroes[s.at].label.clone()
-        let line = "${if s.friend { "With " } else { "" }}$label${if s.lane { " in lane" } else { "" }}: ${effect_text(s.edge.shift)}\u{a0}(${grouped(s.edge.games)})"
+        let line = Reason { what: "${if s.friend { "With " } else { "" }}$label${if s.lane { " in lane" } else { "" }}", effect: effect_text(s.edge.shift), games: grouped(s.edge.games) }
         match (s.edge.shift > 0.0, s.friend) {
-            (true, false) => { out.good.push(line); out.beats.push(label) }
-            (false, false) => { out.bad.push(line); out.loses_to.push(label) }
-            (true, true) => { out.good.push(line); out.suits.push(label) }
-            (false, true) => { out.bad.push(line); out.clashes.push(label) }
+            (true, false) => { out.good.push(move line); out.beats.push(label) }
+            (false, false) => { out.bad.push(move line); out.loses_to.push(label) }
+            (true, true) => { out.good.push(move line); out.suits.push(label) }
+            (false, true) => { out.bad.push(move line); out.clashes.push(label) }
         }
     }
-    for (tag, need) in needs { if h.is_a(tag) { out.good.push("Adds a $need") } }
+    for (tag, need) in needs { if h.is_a(tag) { out.good.push(Reason { what: "Adds a $need" }) } }
     out.chance = chance_of(odds)
     out
 }

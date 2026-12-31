@@ -577,8 +577,8 @@ test "compares heroes with the picks so far" {
     let zeus = Pick { name: "zuus", side: .Enemy, role: .Mid }
     let against = compare([], .Mid, 0, [zeus.clone()], data, [])
     assert names_of(against) == ["lina", "axe", "zuus"] && against[2].taken && !against[0].taken
-    assert against[0].good == ["Zeus in lane: +12.0%\u{a0}(4,000)"] && against[0].bad.is_empty() && against[0].beats == ["Zeus"]
-    assert against[1].matchups < 0.0 && against[1].bad == ["Zeus in lane: −5.0%\u{a0}(1,000)"]
+    assert against[0].good == [Reason { what: "Zeus in lane", effect: "+12.0%", games: "4,000" }] && against[0].bad.is_empty() && against[0].beats == ["Zeus"]
+    assert against[1].matchups < 0.0 && against[1].bad == [Reason { what: "Zeus in lane", effect: "−5.0%", games: "1,000" }]
     // Without the downloaded pairs, the win rates are left.
     assert names_of(compare([], .Mid, 0, [zeus], HeroData { heroes: some_heroes() }, [])) == ["lina", "axe", "zuus"]
 }
@@ -587,14 +587,14 @@ test "teammates count too, less than enemies do" {
     let data = some_data()?
     let team = [Pick { name: "zuus", side: .Teammate, role: .Carry }, Pick { name: "lina", side: .Teammate, role: .Offlane }]
     let axe = compare(["axe", "lina"], .Mid, 0, team, data, [])[0].clone()
-    assert axe.good == ["With Lina: +4.6%\u{a0}(3,000)", "Adds a tanky hero"] && axe.bad == ["With Zeus: −2.3%\u{a0}(3,000)"]
+    assert axe.good == [Reason { what: "With Lina", effect: "+4.6%", games: "3,000" }, Reason { what: "Adds a tanky hero" }] && axe.bad == [Reason { what: "With Zeus", effect: "−2.3%", games: "3,000" }]
     assert team_needs(team, data.heroes).map { n => n.0.clone() } == ["Disabler", "Durable"] && team_needs([team[0].clone()], data.heroes).is_empty()
     assert axe.suits == ["Lina"] && axe.clashes == ["Zeus"] && axe.beats.is_empty() && axe.matchups == 0.0
     // Alone, it is not set apart by what it brings.
-    assert compare(["axe"], .Mid, 0, team, data, [])[0].good == ["With Lina: +4.6%\u{a0}(3,000)"]
+    assert compare(["axe"], .Mid, 0, team, data, [])[0].good == [Reason { what: "With Lina", effect: "+4.6%", games: "3,000" }]
     // Better than without them, because Lina helps more than Zeus hurts.
     assert axe.chance > compare(["axe"], .Mid, 0, [], data, [])[0].chance
-    assert compare(["lina"], .Carry, 0, [Pick { name: "axe", side: .Teammate, role: .HardSupport }], data, [])[0].good == ["With Axe in lane: +4.6%\u{a0}(3,000)"]
+    assert compare(["lina"], .Carry, 0, [Pick { name: "axe", side: .Teammate, role: .HardSupport }], data, [])[0].good == [Reason { what: "With Axe in lane", effect: "+4.6%", games: "3,000" }]
 }
 
 test "asks OpenDota for pairs until there are enough matches" {
@@ -644,7 +644,7 @@ test "lists the best and worst heroes against and with one" {
 
 test "shortens a list of names to the room there is" {
     assert short_list(["Axe", "Io", "Zeus"], 200.0) == "Axe, Io, Zeus" && short_list(["Axe", "Io", "Zeus"], 64.0) == "Axe, Io +1"
-    assert short_list(["Centaur Warrunner", "Io"], 30.0) == "Centaur Warrunner +1" && short_list([], 30.0).is_empty()
+    assert short_list(["Centaur Warrunner", "Io"], 120.0) == "Centaur Warrun… +1" && short_list(["Centaur Warrunner"], 30.0) == "Centaur Warrunner" && short_list([], 30.0).is_empty()
     assert short_list(["Axe", "Io", "Zeus"], 64.0, " more") == "Axe +2 more"
 }
 
@@ -685,10 +685,10 @@ test "clicks in the grid add, move and remove picks" {
 test "keeps the grid inside Dota's window and around the strip" {
     let room = Option<ui.Rect>.Some(ui.Rect.new(0.0, 0.0, 1920.0, 1080.0))
     // In the middle, at the left edge, at the right edge, and with no window known.
-    assert grid_left(582.0, 1156.0, room) == 382.0 && grid_left(20.0, 1156.0, room) == 0.0 && grid_left(1160.0, 1156.0, room) == 764.0
-    assert grid_left(582.0, 1156.0, .None) == 382.0
+    assert grid_left(550.0, 1156.0, room) == 382.0 && grid_left(20.0, 1156.0, room) == 0.0 && grid_left(1096.0, 1156.0, room) == 764.0
+    assert grid_left(550.0, 1156.0, .None) == 382.0
     // A strip on another screen keeps its grid.
-    assert grid_left(2400.0, 1156.0, room) == 2000.0
+    assert grid_left(2400.0, 1156.0, room) == 2064.0
 }
 
 test "puts the portraits where the grid has their heroes" {
@@ -729,6 +729,7 @@ test "filters matches and sums them up by hero" {
     // Numbers that are not known are left out of the averages.
     assert hero_rows(records, [0, 1, 2, 3], []) == ([["Lina", "Mid", "3", "50%", "60", "5.5", "1 / 0 / 0"], ["Axe", "Offlane", "1", "–", "–", "–", "–"]], 0)
     assert day_text(start, 0) == "2 Mar 2026" && day_text(start, 14 * 3600) == "3 Mar 2026" && day_text(0, 0) == "Unknown date"
+    assert short_day_text(start, 0, start + 86400) == "2 Mar" && short_day_text(start, 0, start + 400 * 86400) == "2 Mar 2026" && short_day_text(0, 0, start) == "Unknown date"
     assert grouped(1234567) == "1,234,567" && grouped(-999) == "-999" && grouped(1000) == "1,000"
 }
 
@@ -744,7 +745,7 @@ test "saves a note once the player stops typing" {
         d.tick(2_000_000_000)
         assert load_notes("/d/notes.json")[0].text == "wanted the rune"
         // Closing saves at once and lets go of the matches.
-        let _x = d.act(.Mistake(1300, false), 0)
+        let _x = d.act(.Mistake(1300, .Some(false)), 0)
         let _y = d.act(.Thought(1300, "greedy"), 0)
         d.close()
         let saved = load_notes("/d/notes.json")
@@ -939,7 +940,7 @@ test "downloads portraits and keeps an older one that is missing" {
         let all = load_portraits("/d/portraits.json")
         assert all.map { p => p.name.clone() } == ["zuus", "lina", "axe"] || all.map { p => p.name.clone() } == ["zuus", "axe", "lina"]
         assert all[0].art == "00" && all[1].art.len() == 960
-        assert std.sync.Shared.with_mutex(jobs, { j => j.line.starts_with("2 of 3 portraits") })
+        assert std.sync.Shared.with_mutex(jobs, { j => j.now.line.starts_with("2 of 3 portraits") })
         // The small copies are in the same order, with an empty place for the missing one.
         let faces = load_faces("/d")
         assert faces.len() == FACE_BYTES * 3 && faces[3] == 0 && faces[FACE_BYTES + 3] == 255
@@ -969,7 +970,7 @@ test "fills the board from the screen, also with the window closed" {
         let live = Draft { picking: true, open: true, count: 1, radiant: .Some(true) }
         d.follow(live)
         let .Some(empty) = d.help() else { fail std.NotFound {} }
-        assert !d.open && empty.title == "Your mid heroes" && empty.picks == "No other picks yet" && empty.cards.map { c => c.name.clone() } == ["Lina"]
+        assert !d.open && empty.title == "Your mid heroes (estimates)" && empty.picks == "No other picks yet" && empty.cards.map { c => c.name.clone() } == ["Lina"]
         live.seen = [Spotted { name: "zuus", left: false, x: 1200 }]
         d.follow(live)
         assert d.draft.map { p => p.name.clone() } == ["zuus"] && d.draft[0].side == Side.Enemy
@@ -1023,9 +1024,123 @@ test "an answer changes the review at once" {
         d.data = PageData { records: [r.clone()], reviews: [review(parse_plan("")?, [], r, [])] }
         write_whole("/d/notes.json", "[]")?
         assert d.data.reviews[0].work == ["Avoid a death like the one at 21:40"]
-        let _a = d.act(.Mistake(1300, false), 0)
+        let _a = d.act(.Mistake(1300, .Some(false)), 0)
         assert d.data.reviews[0].work.is_empty() && d.data.reviews[0].moments.len() == 1
-        let _b = d.act(.Mistake(1300, true), 0)
+        let _b = d.act(.Mistake(1300, .Some(true)), 0)
         assert d.data.reviews[0].work.len() == 1
+    }
+}
+
+test "finds a row in an open list with the keyboard" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        save_record("/d/matches", MatchRecord { id: "7", hero: "lina", role: "mid" })?
+        let d = Desk { dir: "/d", usual: .Some(.Mid) }
+        d.show(.History)
+        let _o = d.act(.Toggle(.Role, ui.key("list")), 0)
+        assert d.row == 2 && d.reveal is .Some(_)
+        // It stops at both ends.
+        let _u = d.act(.Step(-10), 0)
+        assert d.row == 0
+        let _e = d.act(.Step(99), 0)
+        assert d.row == 5
+        // Letters typed in a row belong to one name, and the same letter again goes on to the next.
+        let _s = d.act(.Jump("s"), 5_000_000_000)
+        assert d.row == 4
+        let _h = d.act(.Jump("h"), 9_000_000_000)
+        assert d.row == 5
+        let _t = d.act(.Take, 0)
+        assert d.menu is .None && d.filter.role == "hard-support"
+        // What the player chose stays when the window closes, and one click shows everything again.
+        d.close()
+        d.show(.History)
+        assert d.filter.role == "hard-support"
+        let _c = d.act(.ClearFilters, 0)
+        assert d.filter.role.is_empty()
+    }
+}
+
+test "takes both kinds of Steam number and says when there is none" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        let d = Desk { dir: "/d", friend_typed: " 123456789 " }
+        assert d.friend_id() == 123456789
+        d.friend_typed = "76561198083722517"
+        assert d.friend_id() == 123456789
+        for wrong in ["", "abc", "-5", "99999999999"] {
+            d.friend_typed = wrong.clone()
+            assert d.act(.Start(.Import), 0) is .Nothing && d.friend_wrong
+        }
+        let _t = d.act(.TypeFriend("5"), 0)
+        assert !d.friend_wrong && d.act(.Start(.Import), 0) is .Start(_)
+    }
+}
+
+test "says in plain words why a download failed" {
+    assert curl_trouble("OpenDota", "curl: (6) Could not resolve host: api.opendota.com").contains("Check your internet connection")
+    assert curl_trouble("OpenDota", "curl: (22) The requested URL returned error: 429") == LIMIT_REACHED
+    assert curl_trouble("OpenDota", "curl: (22) The requested URL returned error: 503").contains("problems of its own")
+    assert curl_trouble("OpenDota", "curl: (22) The requested URL returned error: 404").contains("404")
+}
+
+/// Stops the job during its first request.
+priv layer Stopper(move jobs: std.sync.Shared<std.sync.Mutex<Jobs>>): Web {
+    fn send(_path: str, _method: str) -> str fails { ImportFailed } {
+        std.sync.Shared.with_mutex(jobs, { mut j => j.now.halted = true; j.stop = true })
+        "[]"
+    }
+    fn portraits(_names: [str], _folder: str) fails { ImportFailed } {}
+}
+
+test "stops a download between two requests" {
+    let jobs = std.sync.Shared.new_mutex<Jobs>(Jobs { want: .Some(.Heroes), now: Progress { job: .Heroes, busy: true } })
+    defer std.sync.Shared.release_mutex(move jobs)
+    provide { std.sys.MemFs, std.sys.Clock.Test, Stopper(jobs.share()) } {
+        run_jobs(jobs, "/d")
+    }
+    let now = std.sync.Shared.with_mutex(jobs, { j => j.now.clone() })
+    assert !now.busy && !now.failed && now.line == "Stopped."
+}
+
+test "shows what it can read when a file is damaged" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        save_record("/d/matches", MatchRecord { id: "7", hero: "lina", role: "mid", start: 100, falls: [Death { at: 1300, quiet: .Some(true) }] })?
+        let d = Desk { dir: "/d", usual: .Some(.Mid) }
+        d.load()
+        assert d.error == "" && !d.data.plan.goals.is_empty()
+        write_whole("/d/plan.toml", "[[goals")?
+        d.load()
+        assert !d.error.is_empty() && !d.data.plan.goals.is_empty() && d.data.reviews.len() == 1
+    }
+}
+
+test "keeps the review that is open when an import adds a newer match" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        save_record("/d/matches", MatchRecord { id: "7", hero: "lina", role: "mid", start: 100, falls: [Death { at: 1300, quiet: .Some(true) }] })?
+        let d = Desk { dir: "/d", usual: .Some(.Mid) }
+        d.show(.Review)
+        assert d.data.reviews[d.review].id == "7"
+        save_record("/d/matches", MatchRecord { id: "8", hero: "axe", role: "mid", start: 200, falls: [Death { at: 1300, quiet: .Some(true) }] })?
+        d.load()
+        assert d.data.reviews.len() == 2 && d.data.reviews[d.review].id == "7"
+        // Moving the overlays ends with the page that has its button.
+        d.moving = true
+        let _s = d.act(.Show(.History), 0)
+        assert !d.moving
+    }
+}
+
+test "goes from a place in the graph to a match" {
+    // The lines leave room for every value and start near the lowest one.
+    assert scale(40, 64) == (40, 10, 70) && scale(52, 52) == (50, 5, 55) && scale(0, 3) == (0, 5, 5) && scale(50, 50) == (50, 5, 55) && scale(12, 410) == (0, 100, 500)
+    assert nearest(CHART_LEFT, 3, 100.0) == Option<u64>.Some(0) && nearest(CHART_LEFT + 149.0, 3, 100.0) == Option<u64>.Some(1) && nearest(CHART_LEFT + 151.0, 3, 100.0) == Option<u64>.Some(2)
+    assert nearest(CHART_LEFT + 260.0, 3, 100.0) is .None && nearest(CHART_LEFT - 60.0, 3, 100.0) is .None && nearest(500.0, 1, 100.0) == Option<u64>.Some(0)
+}
+
+test "clears the picks and brings them back" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        let d = Desk { dir: "/d", draft: [Pick { name: "axe", side: .Enemy, role: .Offlane }] }
+        let _c = d.act(.ClearPicks, 0)
+        assert d.draft.is_empty() && d.cleared.len() == 1
+        let _r = d.act(.RestorePicks, 0)
+        assert d.draft.len() == 1 && d.cleared.is_empty()
     }
 }

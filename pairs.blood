@@ -118,13 +118,13 @@ fn Pairs.add(mut p: Pairs, answer: PairAnswer) -> i64 fails { std.Malformed, std
 priv fn place_in(places: [Option<u64>], id: i64) -> Option<u64> { if id >= 0 && id.to_u64() < places.len() { places[id.to_u64()] } else { .None } }
 
 /// Counts the pairs from now backward, until there are enough matches or they get too old.
-pub fn fetch_pairs(rank: i64, heroes: [Hero], now: i64) -> Pairs needs { std.sys.Clock, std.sys.Stdio, Web } fails { ImportFailed } {
+pub fn fetch_pairs(rank: i64, heroes: [Hero], now: i64) -> Pairs needs { std.sys.Clock, Teller, Web } fails { ImportFailed } {
     let p = new_pairs(rank, heroes, now)
     // A day at one rank has 20,000 to 90,000 matches.
     let step: i64 = if band(rank) == (10, 90) { 21600 } else { 86400 }
     let (asked, failed) = (0u64, 0u64)
     while p.matches < ENOUGH_MATCHES && now - p.from < OLDEST && asked < MOST_QUESTIONS {
-        say("  ${grouped(p.matches)} of ${grouped(ENOUGH_MATCHES)} matches at ${p.rank_text()}")
+        Teller.tell("Counting matchups: ${grouped(p.matches)} of ${grouped(ENOUGH_MATCHES)} ranked matches at ${p.rank_text()}", p.matches, ENOUGH_MATCHES)
         pace()
         asked = asked + 1
         let from = p.from - step
@@ -134,7 +134,7 @@ pub fn fetch_pairs(rank: i64, heroes: [Hero], now: i64) -> Pairs needs { std.sys
             // It gives up on a question that takes too long, so ask for less.
             ImportFailed { why } => {
                 failed = failed + 1
-                if failed > 2 || why == LIMIT_REACHED { fail ImportFailed { why } }
+                if failed > 2 || why == LIMIT_REACHED || why == HALTED { fail ImportFailed { why } }
                 step = step / 2
                 continue
             }
@@ -144,7 +144,7 @@ pub fn fetch_pairs(rank: i64, heroes: [Hero], now: i64) -> Pairs needs { std.sys
         p.from = from
         step = std.num.min(std.num.max(step * AT_ONCE / std.num.max(met, 1), 3600), 4 * 86400)
     }
-    if p.matches == 0 { fail ImportFailed { why: "OpenDota has no recent ranked matches at ${p.rank_text()}" } }
+    if p.matches == 0 { fail ImportFailed { why: "OpenDota has no recent ranked matches at ${p.rank_text()}." } }
     p
 }
 
