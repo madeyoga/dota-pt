@@ -133,10 +133,15 @@ static BOOL CALLBACK look_for_overlay(HWND at, LPARAM found) {
     return FALSE;
 }
 
-// Makes the overlay take clicks or let them through. Either way Dota stays the active window.
-void dota_pt_screen_clicks(int32_t on) {
+static HWND find_overlay(void) {
     HWND overlay = NULL;
     EnumWindows(look_for_overlay, (LPARAM)&overlay);
+    return overlay;
+}
+
+// Makes the overlay take clicks or let them through. Either way Dota stays the active window.
+void dota_pt_screen_clicks(int32_t on) {
+    HWND overlay = find_overlay();
     if (!overlay) return;
     // The two styles with which Blood opens a window that lets clicks through.
     const LONG_PTR through = WS_EX_LAYERED | WS_EX_TRANSPARENT;
@@ -146,17 +151,33 @@ void dota_pt_screen_clicks(int32_t on) {
     if (!on && !(style & WS_EX_NOREDIRECTIONBITMAP)) SetLayeredWindowAttributes(overlay, 0, 255, LWA_ALPHA);
 }
 
-// Whether the player is in one of this app's own windows.
+// Gives the keyboard to the overlay, which Windows allows right after a click on it, or back to
+// Dota when the overlay has it. Returns whether the overlay has it now.
+int32_t dota_pt_screen_keys(int32_t on) {
+    HWND overlay = find_overlay(), front = GetForegroundWindow();
+    if (!overlay) return 0;
+    if (on && front != overlay) SetForegroundWindow(overlay);
+    if (!on && front == overlay) {
+        RECT place;
+        HWND dota = find_dota(&place);
+        if (dota) SetForegroundWindow(dota);
+    }
+    return GetForegroundWindow() == overlay;
+}
+
+// Which window the player is in: 2 for the overlay, 1 for another one of this app, or 0.
 int32_t dota_pt_screen_ours(void) {
     DWORD process = 0;
     HWND front = GetForegroundWindow();
     if (front) GetWindowThreadProcessId(front, &process);
-    return process == GetCurrentProcessId();
+    if (process != GetCurrentProcessId()) return 0;
+    return front == find_overlay() ? 2 : 1;
 }
 #else
 int64_t dota_pt_screen_copy(uint8_t *out, size_t len) { (void)out; (void)len; return 0; }
 int32_t dota_pt_screen_place(int32_t *out, size_t count) { (void)out; (void)count; return 0; }
 int32_t dota_pt_screen_mouse(int32_t *out, size_t count) { (void)out; (void)count; return 0; }
 int32_t dota_pt_screen_ours(void) { return 0; }
+int32_t dota_pt_screen_keys(int32_t on) { (void)on; return 0; }
 void dota_pt_screen_clicks(int32_t on) { (void)on; }
 #endif

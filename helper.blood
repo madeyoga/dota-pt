@@ -8,20 +8,31 @@ pub struct Card { name: str, chance: str, best: bool, reasons: Vec<(str, str)> }
 /// On a card that no pick speaks for or against, so that it does not look unfinished.
 const NO_REASON: str = "No strong matchup"
 
-pub struct Help { title: str, picks: str, cards: Vec<Card> }
+/// A place for a pick, empty without a name. `lane` says where an enemy likely goes when the player
+/// will meet them there.
+@derive(Eq)
+pub struct Slot { name: str = "", label: str = "", lane: str = "" }
+
+pub struct Help { title: str, note: str, enemies: Vec<Slot>, team: Vec<Slot>, cards: Vec<Card> }
 
 const CARDS: u64 = 4
 /// The largest the strip gets. It is lower while there is less to say, but not over the open grid,
 /// which would move.
-const HELPER: ui.Size = ui.Size { w: 820.0, h: 127.0 }
+const HELPER: ui.Size = ui.Size { w: 820.0, h: 157.0 }
 const HELPER_PAD: f32 = 10.0
+/// The names of the two sides, next to their picks.
+const ENEMIES_WIDE: f32 = 58.0
+const TEAM_WIDE: f32 = 42.0
+const SIDE_GAP: f32 = 16.0
+/// The line between the picks and the cards.
+const TITLE_HIGH: f32 = 17.0
 const NAME_HIGH: f32 = 23.0
 const REASON_HIGH: f32 = 17.0
 /// The most reasons on a card.
 const REASONS: u64 = 3
 /// The button that opens the grid, in the upper right corner.
 const ADD_WIDE: f32 = 84.0
-const ADD_HIGH: f32 = 26.0
+const ADD_HIGH: f32 = 32.0
 
 /// What the strip shows, from the comparison on the Heroes page, or only the player's own hero once
 /// it is picked. `.None` without hero results.
@@ -46,22 +57,24 @@ pub fn Desk.help(d: Desk) -> Option<Help> {
         // The percentage compares the player's heroes, so it says nothing about a single one.
         cards.push(Card { name: j.label.clone(), chance: if mine.is_empty() { percent(j.chance) } else { "" }, best: judged[0].chance - j.chance < EVEN, reasons })
     }
-    let (lane, others, friends): (Vec<str>, Vec<str>, Vec<str>) = ([], [], [])
-    for p in d.draft {
-        if p.side == .Teammate { friends.push(d.name(p.name)) }
-        if p.side != .Enemy { continue }
-        if shares_lane(d.role, p.role) { lane.push("${d.name(p.name)} (${std.text.ascii_lower_str(p.role.label())})") } else { others.push(d.name(p.name)) }
-    }
-    for o in others { lane.push(o.clone()) }
     let whose = d.all_heroes || d.pool().is_empty()
-    // The room between the title and the button.
-    let space: f32 = 480.0
-    let with = if friends.is_empty() { "" } else { "With ${short_list(friends, if lane.is_empty() { space } else { space * 0.35 })}" }
-    let against = if lane.is_empty() { "" } else { "Against ${short_list(lane, if friends.is_empty() { space - 50.0 } else { space * 0.48 })}" }
     .Some(Help {
         title: if !mine.is_empty() { "Your hero" } else if whose { "Heroes for $role (estimates)" } else { "Your $role heroes (estimates)" }, cards
-        picks: if d.data.heroes.pairs.matches == 0 { "To compare matchups, download the hero results in Settings" } else if lane.is_empty() && friends.is_empty() { "No other picks yet" } else if lane.is_empty() || friends.is_empty() { "$against$with" } else { "$against. $with" }
+        note: if d.data.heroes.pairs.matches == 0 { "To compare matchups, download the hero results in Settings" } else if d.draft.is_empty() { "Add the picks to see who is good against them" } else { "" }
+        enemies: d.slots(.Enemy, ENEMIES), team: d.slots(.Teammate, TEAMMATES)
     })
+}
+
+/// The picks of a side in the order they came, and then its empty places.
+priv fn Desk.slots(d: Desk, side: Side, most: u64) -> Vec<Slot> {
+    let out: Vec<Slot> = []
+    for p in d.draft {
+        if p.side != side || out.len() == most { continue }
+        let lane = if side == .Enemy && shares_lane(d.role, p.role) { std.text.ascii_lower_str(p.role.label()) } else { "" }
+        out.push(Slot { name: p.name.clone(), label: d.name(p.name), lane })
+    }
+    for _i in out.len()..most { out.push(Slot {}) }
+    out
 }
 
 /// The fewest letters of a name that is cut short.
@@ -98,13 +111,20 @@ fn draw_help(a: App, mut v: ui.View<Msg>) {
     let most: u64 = if a.desk.grid { REASONS } else { 0 }
     for c in help.cards { most = std.num.max(most, c.reasons.len()) }
     let high = NAME_HIGH + REASON_HIGH * most.to_f32()
+    let left = std.num.max(a.hud.help_x - at.x, 0.0)
     v.col("window", ui.Box { h: .Fill, gap: STRIP_GAP }) { mut v =>
-        v.col("strip", ui.Box { h: .Fixed(HELPER.h), pad: ui.Insets { left: std.num.max(a.hud.help_x - at.x, 0.0), top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        if a.desk.grid { v.key(.Escape, ui.Mods {}, .Do(.LeaveGrid)) }
+        v.stack("strip", ui.Box { h: .Fixed(HELPER.h), pad: ui.Insets { left, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
             v.col("panel", ui.Box { w: .Fixed(HELPER.w), h: if a.desk.grid { .Fixed(HELPER.h) } else { .Hug }, style: panel, pad: ui.Insets.all(HELPER_PAD), gap: 6.0 }) { mut v =>
-                v.row("top", ui.Box { h: .Fixed(ADD_HIGH), gap: 16.0, align: .Center }) { mut v =>
-                    say_line(mut v, "title", help.title, 13.0, ui.FACE_MEDIUM, white())
-                    v.row("picks", ui.Box { w: .Fill }) { mut v => say_line(mut v, "t", help.picks, 13.0, ui.FACE_REGULAR, soft()) }
+                v.row("top", ui.Box { h: .Fixed(FACE_HIGH.to_f32()), gap: SIDE_GAP, align: .Center }) { mut v =>
+                    side_picks(a, .Enemy, "Enemies", ENEMIES_WIDE, help.enemies, mut v)
+                    side_picks(a, .Teammate, "Team", TEAM_WIDE, help.team, mut v)
+                    v.row("space", ui.Box { w: .Fill }) { mut _v => }
                     add_button(a.desk.grid, mut v)
+                }
+                v.row("title", ui.Box { h: .Fixed(TITLE_HIGH), align: .Center, justify: .SpaceBetween }) { mut v =>
+                    say_line(mut v, "t", help.title, 12.0, ui.FACE_MEDIUM, soft())
+                    if !help.note.is_empty() { say_line(mut v, "note", help.note, 12.0, ui.FACE_REGULAR, soft()) }
                 }
                 v.row("cards", ui.Box {}) { mut v =>
                     for i in 0..help.cards.len() {
@@ -113,8 +133,79 @@ fn draw_help(a: App, mut v: ui.View<Msg>) {
                     }
                 }
             }
+            if a.desk.grid {
+                for (side, slots) in [(Side.Enemy, help.enemies.clone()), (Side.Teammate, help.team.clone())] {
+                    for i in 0..slots.len() { if !slots[i].name.is_empty() && v.is_hovered(slot_id(side, i)) { tag("Remove ${slots[i].label}", slot_middle(side, i), HELPER_PAD + FACE_HIGH.to_f32() + 3.0, HELPER.w, mut v) } }
+                }
+            }
         }
-        if a.desk.grid { draw_grid(a.desk, a.art, mut v) }
+        if a.desk.grid { draw_grid(a.desk, a.art, a.typing, mut v) }
+    }
+}
+
+/// How the picks of a side are framed, in the strip and in the grid.
+fn Side.tone(s: Side) -> ui.Color { match s { .Enemy => lost(), .Teammate => won(), .Banned => white() } }
+
+priv fn slot_id(side: Side, at: u64) -> ui.Id { ui.key("window").child("strip").child("panel").child("top").child(side.key()).child("slots").child("rows").index(at).child("pick") }
+
+/// The middle of a place, from the left of the strip.
+priv fn slot_middle(side: Side, at: u64) -> f32 {
+    let step = (FACE_WIDE + TILE_GAP).to_f32()
+    let start = HELPER_PAD + ENEMIES_WIDE + (if side == .Teammate { places_wide(ENEMIES) + SIDE_GAP + TEAM_WIDE } else { 0.0 })
+    start + at.to_f32() * step + FACE_WIDE.to_f32() / 2.0
+}
+
+priv fn places_wide(places: u64) -> f32 { (places * (FACE_WIDE + TILE_GAP) - TILE_GAP).to_f32() }
+
+/// The picks of one side as portraits, with a frame for each place that is still empty. A click takes
+/// a pick out while the grid is open.
+priv fn side_picks(a: App, side: Side, title: str, title_wide: f32, slots: [Slot], mut v: ui.View<Msg>) {
+    let art = if a.picked.find_index({ x => x.side == side }) is .Some(i) { a.picked[i].art.clone() } else { Art {} }
+    v.row(side.key(), ui.Box { w: .Hug, align: .Center }) { mut v =>
+        v.row("title", ui.Box { w: .Fixed(title_wide) }) { mut v => say_line(mut v, "t", title, 13.0, ui.FACE_MEDIUM, white()) }
+        let size = ui.Size.new(places_wide(slots.len()), FACE_HIGH.to_f32())
+        v.stack("slots", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h) }) { mut v =>
+            if !art.image.is_none() { v.image("faces", size, art.image) }
+            v.row("rows", ui.Box { gap: TILE_GAP.to_f32() }) { mut v =>
+                for i in 0..slots.len() { v.stack_ix(i, ui.Box { w: .Fixed(FACE_WIDE.to_f32()), h: .Fixed(FACE_HIGH.to_f32()) }) { mut v => slot(slots[i], side, i < art.drawn.len() && art.drawn[i], a.desk.grid, mut v) } }
+            }
+        }
+    }
+}
+
+priv fn slot(s: Slot, side: Side, drawn: bool, open: bool, mut v: ui.View<Msg>) {
+    let place = ui.Box { w: .Fixed(FACE_WIDE.to_f32()), h: .Fixed(FACE_HIGH.to_f32()) }
+    if s.name.is_empty() {
+        let frame = v.style(ui.Style { radius: 3.0, border_w: 1.0, border: .Some(ui.Color.from_rgb(0xffffff, 0.22)) })
+        v.rect("empty", ui.Box { style: frame, ..place })
+        return
+    }
+    let style = v.style(ui.Style {
+        font: ui.Font.aligned(9.0, ui.FACE_MEDIUM, .Center), pad: ui.Insets.xy(2.0, 3.0), radius: 3.0, color: .Some(white()), border_w: 2.0, border: .Some(side.tone())
+        bg: .Some(if drawn { ui.Color.clear() } else { raised() }), hover_bg: .Some(ui.Color.from_rgb(0x0b0f14, 0.6)), pressed_bg: .Some(ui.Color.from_rgb(0x0b0f14, 0.8))
+    })
+    let name = if drawn { "" } else { s.label.clone() }
+    if open { v.button_box("pick", name, place.w, place.h, style, .Do(.Click(s.name.clone(), side))) } else {
+        let (frame, text) = (v.style(ui.Style { radius: 3.0, border_w: 2.0, border: .Some(side.tone()), bg: .Some(if drawn { ui.Color.clear() } else { raised() }) }), v.style(ui.Style { font: ui.Font.aligned(9.0, ui.FACE_MEDIUM, .Center), color: .Some(white()) }))
+        v.col("pick", ui.Box { style: frame, pad: ui.Insets.xy(2.0, 3.0), ..place }) { mut v => v.text_box("t", name, .Fill, .Hug, text) }
+    }
+    v.describe_label("${s.label}${if open { ", remove" } else { "" }}")
+    // Without a portrait, the name takes all the room.
+    if s.lane.is_empty() || !drawn { return }
+    // Where the player meets them, along the lower edge.
+    let band = v.style(ui.Style { font: ui.Font.aligned(9.0, ui.FACE_MEDIUM, .Center), color: .Some(white()), bg: .Some(ui.Color.from_rgb(0x0b0f14, 0.8)), blocks_input: false })
+    v.col("lane", ui.Box { pad: ui.Insets { left: 2.0, top: 19.0, right: 2.0, bottom: 2.0 } }) { mut v => v.text_box("t", s.lane, .Fill, .Fixed(11.0), band) }
+}
+
+/// A name next to what the mouse points at, with its middle at `middle` and its top at `y`.
+fn tag(text: str, middle: f32, y: f32, most: f32, mut v: ui.View<Msg>) {
+    // At 13 pt a letter takes about this much.
+    let wide = text.len().to_f32() * 7.2 + 16.0
+    let x = std.num.max(std.num.min(middle - wide / 2.0, most - wide), 0.0)
+    let back = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xe8ecf2, 1.0)), radius: 4.0, overlay: true, blocks_input: false })
+    let dark = v.style(ui.Style { font: ui.Font.aligned(13.0, ui.FACE_MEDIUM, .Center), color: .Some(ui.Color.from_rgb(0x0b0f14, 1.0)) })
+    v.col("tag", ui.Box { w: .Fixed(x + wide), pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0 } }) { mut v =>
+        v.col("back", ui.Box { w: .Fixed(wide), h: .Fixed(TAG_HIGH), style: back, pad: ui.Insets.xy(0.0, 3.0) }) { mut v => v.text_box("t", text, .Fill, .Hug, dark) }
     }
 }
 

@@ -1,5 +1,5 @@
-/// All heroes under the draft helper, to add the picks with the mouse while Dota stays in front:
-/// the keyboard still belongs to the game.
+/// All heroes under the draft helper, to add the picks over Dota. While they are open, the keyboard
+/// belongs to the field above them, which turns off every hero with another name.
 namespace dota_pt
 
 /// How many others can be picked on each side.
@@ -12,7 +12,7 @@ const TILE_GAP: u64 = 3
 const GROUP_WIDE: f32 = 78.0
 const GRID_PAD: f32 = 10.0
 /// The line above the heroes, with the space below it.
-const HOW_HIGH: f32 = 28.0
+const HOW_HIGH: f32 = 42.0
 const TAG_HIGH: f32 = 22.0
 /// Space between two groups, and between the strip and the grid.
 const GROUP_GAP: f32 = 8.0
@@ -48,49 +48,72 @@ priv fn tiles_wide() -> f32 { (TILES * (FACE_WIDE + TILE_GAP) - TILE_GAP).to_f32
 priv fn group_high(g: Group) -> f32 { ((g.names.len() + TILES - 1) / TILES * (FACE_HIGH + TILE_GAP) - TILE_GAP).to_f32() }
 
 /// The portraits of one group on the graphics card, and which of its heroes have one.
-pub struct Art { image: ui.ImageId, drawn: Vec<bool> }
+pub struct Art { image: ui.ImageId = ui.ImageId.none(), drawn: Vec<bool> = [] }
+
+/// The portraits of the picks of one side.
+pub struct Picked { side: Side, names: Vec<str>, art: Art }
 
 /// Why another hero does not go on a side.
 fn full_text(side: Side) -> str {
     match side { .Enemy => "All $ENEMIES enemies are picked. Remove one first.", .Teammate => "All $TEAMMATES teammates are picked. Remove one first.", .Banned => "No room for more bans." }
 }
 
-priv fn Desk.count(d: Desk, side: Side) -> u64 {
-    let have: u64 = 0
-    for p in d.draft { if p.side == side { have = have + 1 } }
-    have
-}
-
 /// The name of the hero under the mouse, right above its portrait.
 priv fn name_tag(groups: [Group], g: u64, i: u64, name: str, mut v: ui.View<Msg>) {
     let y = GRID_PAD + HOW_HIGH + (i / TILES * (FACE_HIGH + TILE_GAP)).to_f32()
     for k in 0..g { y = y + group_high(groups[k]) + GROUP_GAP }
-    // At 13 pt a letter takes about this much.
-    let wide = name.len().to_f32() * 7.2 + 16.0
     let middle = GRID_PAD + GROUP_WIDE + (i % TILES * (FACE_WIDE + TILE_GAP)).to_f32() + FACE_WIDE.to_f32() / 2.0
-    let x = std.num.min(middle - wide / 2.0, GRID_PAD + GROUP_WIDE + tiles_wide() - wide)
-    let back = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xe8ecf2, 1.0)), radius: 4.0, overlay: true, blocks_input: false })
-    let dark = v.style(ui.Style { font: ui.Font.aligned(13.0, ui.FACE_MEDIUM, .Center), color: .Some(ui.Color.from_rgb(0x0b0f14, 1.0)) })
-    v.col("tag", ui.Box { w: .Fixed(x + wide), pad: ui.Insets { left: x, top: y - TAG_HIGH - 3.0, right: 0.0, bottom: 0.0 } }) { mut v =>
-        v.col("back", ui.Box { w: .Fixed(wide), h: .Fixed(TAG_HIGH), style: back, pad: ui.Insets.xy(0.0, 3.0) }) { mut v => v.text_box("t", name, .Fill, .Hug, dark) }
+    tag(name, middle, y - TAG_HIGH - 3.0, GRID_PAD + GROUP_WIDE + tiles_wide(), mut v)
+}
+
+fn search_id() -> ui.Id { ui.key("window").child("grid").child("panel").child("how").child("search").child("name") }
+
+/// The field that filters the heroes. While Dota has the keyboard, a click here brings it back.
+priv fn search(d: Desk, typing: bool, on: Option<Vec<str>>, mut v: ui.View<Msg>) {
+    v.col("search", ui.Box { w: .Fixed(SEARCH_WIDE) }) { mut v =>
+        if !typing {
+            let style = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), pad: ui.Insets.xy(10.0, 7.0), radius: 6.0, border_w: 1.0, bg: .Some(panel()), border: .Some(rule()), color: .Some(soft()), hover_bg: .Some(raised()) })
+            v.button_box("take", "Click here to type a name", .Fill, .Fixed(32.0), style, .Do(.Grid(true)))
+            return
+        }
+        entry(mut v, "name", "Type a name", d.grid_typed, .Fill) { move text => .Do(.TypeGrid(move text)) }
+        // The keys belong to the field above.
+        if on is .Some(names) && names.len() == 1 && names[0] != d.live.mine && d.side_of(names[0]) is .None {
+            v.on_key(.Enter, ui.Mods {}, .Do(.Click(names[0].clone(), .Enemy)))
+            v.on_key(.Enter, ui.Mods { shift: true }, .Do(.Click(names[0].clone(), .Teammate)))
+        }
     }
 }
 
-fn draw_grid(d: Desk, art: [Art], mut v: ui.View<Msg>) {
+const SEARCH_WIDE: f32 = 230.0
+
+/// What the keys and buttons do right now, next to the field: pairs of what to press and what follows.
+fn Desk.grid_says(d: Desk, on: Option<Vec<str>>) -> Vec<(str, str)> {
+    let .Some(names) = on else { return [("Click", "an enemy"), ("Right-click", "a teammate"), ("Click a pick", "to remove it")] }
+    if names.is_empty() { return [("No hero", "with \"${d.grid_typed.trim()}\" in the name")] }
+    if names.len() > 1 { return [("${names.len()} heroes", "match. Click one, or type more")] }
+    let label = d.name(names[0])
+    if names[0] == d.live.mine || d.side_of(names[0]) is .Some(_) { return [(label, "is picked already")] }
+    [("Enter", "adds $label as an enemy"), ("Shift+Enter", "as a teammate")]
+}
+
+fn draw_grid(d: Desk, art: [Art], typing: bool, mut v: ui.View<Msg>) {
     let panel = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x0b0f14, 0.94)), radius: 8.0 })
     let groups = d.groups()
+    let on: Option<Vec<str>> = if d.grid_typed.trim().is_empty() { .None } else { .Some(heroes_for(d.grid_typed, d.data.heroes.heroes)) }
     v.stack("grid", ui.Box {}) { mut v =>
         v.col("panel", ui.Box { style: panel, pad: ui.Insets.all(GRID_PAD) }) { mut v =>
-            v.row("how", ui.Box { h: .Fixed(HOW_HIGH), justify: .SpaceBetween }) { mut v =>
-                v.row("keys", ui.Box { w: .Hug, gap: 18.0 }) { mut v =>
-                    for (what, does) in [("Click", "an enemy"), ("Right-click", "a teammate"), ("Click again", "to remove")] {
+            v.row("how", ui.Box { h: .Fixed(HOW_HIGH), gap: 18.0 }) { mut v =>
+                search(d, typing, on, mut v)
+                v.row("keys", ui.Box { h: .Fixed(32.0), gap: 18.0, align: .Center }) { mut v =>
+                    if d.full is .Some(side) { say_line(mut v, "full", full_text(side), 13.0, ui.FACE_MEDIUM, amber()); return }
+                    for (what, does) in d.grid_says(on) {
                         v.row(what, ui.Box { w: .Hug, gap: 5.0 }) { mut v =>
                             say_line(mut v, "what", what, 13.0, ui.FACE_MEDIUM, white())
                             say_line(mut v, "does", does, 13.0, ui.FACE_REGULAR, soft())
                         }
                     }
                 }
-                if d.full is .Some(side) { say_line(mut v, "full", full_text(side), 13.0, ui.FACE_MEDIUM, amber()) } else { say_line(mut v, "count", "${d.count(.Enemy)} of $ENEMIES enemies, ${d.count(.Teammate)} of $TEAMMATES teammates", 13.0, ui.FACE_REGULAR, soft()) }
             }
             v.col("groups", ui.Box { gap: GROUP_GAP }) { mut v =>
                 for g in 0..groups.len() {
@@ -102,7 +125,8 @@ fn draw_grid(d: Desk, art: [Art], mut v: ui.View<Msg>) {
                                 for row in 0..(groups[g].names.len() + TILES - 1) / TILES {
                                     v.row_ix(row, ui.Box { gap: TILE_GAP.to_f32() }) { mut v =>
                                         for i in row * TILES..std.num.min((row + 1) * TILES, groups[g].names.len()) {
-                                            tile(d, groups[g].names[i], g < art.len() && i < art[g].drawn.len() && art[g].drawn[i], mut v)
+                                            let name = groups[g].names[i].clone()
+                                            tile(d, name, g < art.len() && i < art[g].drawn.len() && art[g].drawn[i], is_on(on, name), mut v)
                                         }
                                     }
                                 }
@@ -112,14 +136,25 @@ fn draw_grid(d: Desk, art: [Art], mut v: ui.View<Msg>) {
                 }
             }
         }
-        for g in 0..groups.len() { for i in 0..groups[g].names.len() { if v.is_hovered(tile_id(g, i, groups[g].names[i])) { name_tag(groups, g, i, d.name(groups[g].names[i]), mut v) } } }
+        for g in 0..groups.len() { for i in 0..groups[g].names.len() { if is_on(on, groups[g].names[i]) && v.is_hovered(tile_id(g, i, groups[g].names[i])) { name_tag(groups, g, i, d.name(groups[g].names[i]), mut v) } } }
     }
 }
 
 priv fn tile_id(group: u64, at: u64, name: str) -> ui.Id { ui.key("window").child("grid").child("panel").child("groups").index(group).child("tiles").child("rows").index(at / TILES).child(name) }
 
-/// One hero. A pick is dark, with its side over the portrait in words and a color.
-priv fn tile(d: Desk, name: str, drawn: bool, mut v: ui.View<Msg>) {
+/// Whether a hero can be clicked with what is typed now.
+priv fn is_on(on: Option<Vec<str>>, name: str) -> bool { if on is .Some(names) { names.contains(name) } else { true } }
+
+/// One hero. A pick is dark, with its side over the portrait in words and a color. One that is not
+/// `on` is almost gone and does nothing.
+priv fn tile(d: Desk, name: str, drawn: bool, on: bool, mut v: ui.View<Msg>) {
+    if !on {
+        let (cover, faded) = (v.style(ui.Style { radius: 3.0, bg: .Some(ui.Color.from_rgb(0x0b0f14, 0.84)) }), v.style(ui.Style { font: ui.Font.aligned(9.0, ui.FACE_MEDIUM, .Center), color: .Some(gray().with_alpha(0.4)) }))
+        v.col(name, ui.Box { w: .Fixed(FACE_WIDE.to_f32()), h: .Fixed(FACE_HIGH.to_f32()), style: cover, pad: ui.Insets.xy(2.0, 10.0) }) { mut v => if !drawn { v.text_box("t", d.name(name), .Fill, .Hug, faded) } }
+        v.describe_label(d.name(name))
+        v.describe(ui.DISABLED, "")
+        return
+    }
     let side = d.side_of(name)
     let mark = if name == d.live.mine { "You" } else if side is .Some(s) { match s { .Enemy => "Enemy", .Teammate => "Team", .Banned => "Banned" } } else { "" }
     let picked = !mark.is_empty()

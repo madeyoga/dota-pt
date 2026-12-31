@@ -49,6 +49,10 @@ pub enum Act {
     Grid(bool)
     /// A click on a hero there: puts it on this side, or takes it out when it is there already.
     Click(str, Side)
+    /// Typing above the heroes there, which turns off the ones with another name.
+    TypeGrid(str)
+    /// Empties that field, or closes the heroes when it is empty.
+    LeaveGrid
     ClearPicks
     /// Brings back what `ClearPicks` took out.
     RestorePicks
@@ -168,6 +172,9 @@ pub struct Desk {
     cleared: Vec<Pick> = []
     editing_pool: bool = false
     hero_typed: str = ""
+    grid_typed: str = ""
+    /// The field above the heroes under the draft helper should get the keyboard.
+    grid_focus: bool = false
     /// The field that typing should go to from now on.
     focus: Option<ui.Id> = .None
     /// Which of the suggestions Enter takes.
@@ -578,11 +585,19 @@ pub fn Desk.side_of(d: Desk, name: str) -> Option<Side> { if d.draft.find_index(
 
 priv fn Desk.click(mut d: Desk, name: str, side: Side) {
     if name == d.live.mine { return }
-    if d.side_of(name) == Option<Side>.Some(side) { d.drop_pick(name); return }
+    if d.side_of(name) == Option<Side>.Some(side) { d.drop_pick(name); d.grid_typed = ""; return }
     let typed_for = d.side
     d.side = side
-    if !d.put(name) { d.full = .Some(side) }
+    // The next name starts from an empty field.
+    if d.put(name) { d.grid_typed = "" } else { d.full = .Some(side) }
     d.side = typed_for
+}
+
+/// Opens or closes the heroes under the draft helper.
+pub fn Desk.open_grid(mut d: Desk, open: bool) {
+    d.grid = open
+    d.grid_focus = open
+    d.grid_typed = ""
 }
 
 priv fn Desk.set_pool(mut d: Desk, move heroes: Vec<str>) needs { std.sys.Fs } {
@@ -672,8 +687,10 @@ pub fn Desk.act(mut d: Desk, a: Act, now: u64) -> Wish needs { std.sys.Fs } {
         .TypeHero(side, text) => { d.side = side; d.hero_typed = text.clone(); d.mark = 0; light = true }
         .AddHero(name) => d.add_pick(name)
         .DropPick(name) => d.drop_pick(name)
-        .Grid(open) => { d.grid = open; light = true }
-        .Click(name, side) => d.click(name, side)
+        .Grid(open) => { d.open_grid(open); light = true }
+        .Click(name, side) => { d.click(name, side); d.grid_focus = d.grid }
+        .TypeGrid(text) => { d.grid_typed = text.clone(); light = true }
+        .LeaveGrid => { if d.grid_typed.is_empty() { d.open_grid(false) } else { d.grid_typed = "" }; light = true }
         .Mark(at) => { d.mark = at; light = true }
         .NextSide => {
             d.side = match d.side { .Enemy => .Teammate, .Teammate => .Banned, .Banned => .Enemy }

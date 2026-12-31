@@ -7,8 +7,8 @@ A quiet Dota 2 overlay for training habits, written in
 So far it shows the live match clock, countdowns to the next rune and Wisdom Shrine,
 your last hits against a goal, and your own game plan for your role. While heroes are picked,
 it shows the best of your heroes for the picks so far. It is a small
-transparent window that stays above the game and never takes focus. Clicks go through it,
-except while you add picks. An icon next to the Windows clock opens a normal window with your match history,
+transparent window that stays above the game. Clicks and keys go through it, except while you
+add picks. An icon next to the Windows clock opens a normal window with your match history,
 reviews and settings. There is no terminal window and nothing opens in a browser.
 
 ## Build it on Windows
@@ -195,19 +195,29 @@ used up, dota-pt keeps what it has and says so.
 
 ### Draft helper
 
-While heroes are picked, a strip below Dota's pick bar shows up to four of your heroes for your
+While heroes are picked, a strip below Dota's pick bar shows the picks so far as portraits: enemies
+in red, teammates in green, with a place for each one still missing. An enemy you will likely meet in
+your lane has their role on the portrait. Below them are up to four of your heroes for your
 usual role: the best estimate first, with the enemies and teammates it is good and weak with.
 After you pick, it shows only your own hero. It needs the hero results, which you download on the
 Settings page. You can hide it there without hiding the match overlay.
 
 **Add picks** opens all heroes below the strip, in the same groups as in Dota:
 
+- Type the start of a name, such as `em`, to turn off every hero with another name. When no name
+  starts with it, initials such as `qop` or a later part of a name work too.
 - Click a hero to add an enemy, and right-click to add a teammate. Point at one to see its name.
-- Click a pick the same way again to remove it, or with the other button to change its side.
-- **Done** closes the heroes. They also close when the selection ends.
+  With one hero left, `Enter` adds it as an enemy and `Shift+Enter` as a teammate.
+- Click a portrait in the strip to remove that pick. In the grid, click it with the other button to
+  change its side.
+- **Done** closes the heroes, and so does `Escape` once the field is empty. They also close when
+  the selection ends.
 
-While the heroes are open, clicks there go to dota-pt. Before and after, they go to Dota, except
-within a few millimeters of the button. This reads nothing from Dota or from the screen.
+While the heroes are open, clicks there and everything you type go to dota-pt, so Dota's own keys,
+such as push-to-talk, wait until you close them. Before and after, all of it goes to Dota, except
+clicks within a few millimeters of the button. Use Dota in borderless window mode: in exclusive
+fullscreen it minimizes when another window gets the keyboard. This reads nothing from Dota or from
+the screen.
 
 ### Read the picks from the screen
 

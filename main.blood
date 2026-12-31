@@ -1,6 +1,6 @@
 /// The app: the overlay, the window and the tray icon. The overlay is small, transparent, above
-/// the game and never takes focus. It lets clicks through, except on the draft helper's button and
-/// the heroes below it.
+/// the game. It lets clicks and keys through, except on the draft helper's button and while the
+/// heroes below it are open.
 namespace dota_pt
 
 /// `Do` is something the player did in the window. `Drag` moves an overlay.
@@ -29,6 +29,10 @@ struct App {
     room: Option<ui.Rect> = .None
     /// The overlay takes clicks right now.
     clicks: bool = false
+    /// The overlay has the keyboard, for the field above the heroes.
+    typing: bool = false
+    /// The portraits of the picks in the strip.
+    picked: Vec<Picked> = []
     /// The portraits for the open grid, once they were looked for.
     art: Vec<Art> = []
     art_asked: bool = false
@@ -107,6 +111,8 @@ fn declare_windows(a: App, mut sh: ui.app.Shell<Win, Msg>) {
         // The same window as the overlay's, because another one takes 25 MB more.
         let (at, size) = a.helper_box()
         sh.window_with(.Overlay, "dota-pt overlay", above(size, at.x, at.y, true, !a.ours))
+        // Alt+F4 while typing.
+        sh.on_close(.Do(.Grid(false)))
     } else if a.desk.overlay && (h.status is .Playing(_) || (!a.desk.open && a.idle < IDLE_SHOWN)) {
         // It is above every window, so without a match it would only cover ours.
         sh.window_with(.Overlay, "dota-pt overlay", above(h.size, h.x, h.y, true, true))
@@ -273,13 +279,16 @@ fn refresh(mut a: App, feed: std.sync.Shared<std.sync.Mutex<Feed>>, jobs: std.sy
     a.desk.tick(now)
     if a.hud.picking {
         if !was_picking { place_helper(mut a) }
-        a.ours = ScreenSys.ours() != 0
+        let front = ScreenSys.ours()
+        a.ours = front == 1
+        a.typing = front == 2
         if a.helped != a.desk.rev { a.hud.help = a.desk.help(); a.helped = a.desk.rev }
     } else {
         if a.hud.help is .Some(_) { a.hud.help = .None; a.helped = 0 }
-        a.desk.grid = false
+        if a.desk.grid { a.desk.open_grid(false) }
     }
     take_clicks(mut a)
+    take_keys(mut a, false)
     if open { show_any(mut a) }
     match tray_choice() {
         .Some(.OpenAny) => show_any(mut a)
@@ -311,6 +320,38 @@ fn take_clicks(mut a: App) needs { ScreenSys } {
     if want != a.clicks { ScreenSys.clicks(if want { 1 } else { 0 }); a.clicks = want }
 }
 
+/// Gives the keyboard to the field above the heroes when the player `asked` for it, and back to Dota
+/// once they are closed.
+fn take_keys(mut a: App, asked: bool) needs { ScreenSys } {
+    let open = a.helping() && a.desk.grid
+    if open && asked { a.typing = ScreenSys.keys(1) != 0 } else if a.typing && !open { a.typing = ScreenSys.keys(0) != 0 }
+}
+
+/// Puts the portraits of the picks on the graphics card, again after each change.
+fn show_picked(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { std.sys.Fs, ui.WindowHost } {
+    let changed = false
+    for side in [Side.Enemy, Side.Teammate] {
+        let names: Vec<str> = []
+        if a.helping() { for p in a.desk.draft { if p.side == side { names.push(p.name.clone()) } } }
+        let at = a.picked.find_index { x => x.side == side }
+        if (if at is .Some(i) { a.picked[i].names == names } else { names.is_empty() }) { continue }
+        let places = if side == .Enemy { ENEMIES } else { TEAMMATES }
+        let sheet: Option<Sheet> = if names.is_empty() { .None } else { .Some(sheet_of(names, load_portraits(std.path.join(a.desk.dir, "portraits.json")).map { p => p.name.clone() }, load_faces(a.desk.dir), places)) }
+        let old = if at is .Some(i) { a.picked[i].art.image } else { ui.ImageId.none() }
+        let art = Art {}
+        let there = r.with_window(.Overlay) { mut sh =>
+            if !old.is_none() { sh.release_image(old) }
+            if sheet is .Some(s) && s.drawn.contains(true) { art = Art { image: sh.upload_image(s.pixels, s.wide, s.high), drawn: s.drawn.clone() } }
+        }
+        // Without the window its pictures are gone too.
+        if !there && a.helping() { continue }
+        a.picked.retain { x => x.side != side }
+        a.picked.push(Picked { side, names, art })
+        changed = true
+    }
+    if changed { r.invalidate(.Overlay) }
+}
+
 /// Puts the portraits on the graphics card while the grid is open, and takes them off after that.
 fn show_art(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { std.sys.Fs, ui.WindowHost } {
     let open = a.helping() && a.desk.grid
@@ -333,6 +374,18 @@ fn show_art(mut r: ui.app.Runner<Win, Msg>, mut a: App) needs { std.sys.Fs, ui.W
     if !there { a.art_asked = false; return }
     a.art = move art
     r.invalidate(.Overlay)
+}
+
+/// Sends typing back to the field above the heroes after a click on nothing, such as on a hero that
+/// is turned off.
+fn keep_typing(mut r: ui.app.Runner<Win, Msg>, mut a: App) {
+    if !a.typing || !a.desk.grid || a.desk.grid_focus { return }
+    let .Some(at) = r.find_slot(.Overlay) else { return }
+    let leased = r.take_slot(at)
+    if move leased is .Some(slot) {
+        a.desk.grid_focus = slot.session.scene.eph.focus.is_none()
+        r.restore_slot(at, move slot)
+    }
 }
 
 /// Scrolls the control the keyboard went to into view, which the toolkit leaves to the app.
@@ -583,16 +636,22 @@ fn run(move app: App, listener: std.os.Fd) needs { std.sys.Env, std.sys.Fs, std.
                     .CloseWindow => a.desk.close()
                     .Drag(id, kind) => drag(mut a, id, kind)
                     .Do(act) => {
+                        // Windows allows it right after the click.
+                        let asked = act is .Grid(true) | .Click(_, _)
                         let wish = a.desk.act(act, std.sys.Clock.now())
                         if grant(mut a, wish, feed, jobs) { cmds.quit() }
+                        take_keys(mut a, asked)
                     }
                 }
+                if a.typing && a.desk.grid_focus { cmds.focus(search_id()); a.desk.grid_focus = false }
                 // A window that is still opening has no field to go to.
                 if a.shown > SETTLED && a.desk.focus is .Some(id) { cmds.focus(id); a.desk.focus = .None }
             },
         ) {
             show_art(mut r, mut app)
+            show_picked(mut r, mut app)
             reveal(mut r, mut app)
+            keep_typing(mut r, mut app)
         }
         std.sync.Shared.with_mutex(feed, { mut f => f.closing = true })
         r.close()
