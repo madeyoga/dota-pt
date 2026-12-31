@@ -348,6 +348,21 @@ fn initials(label: str) -> str {
     if words < 2 { "" } else { std.text.ascii_lower_str(out) }
 }
 
+/// The heroes the grid leaves on for `typed`: the ones whose name starts with it. When there is none,
+/// the ones with these initials, or else the ones that hold it anywhere.
+pub fn heroes_for(typed: str, heroes: [Hero]) -> Vec<str> {
+    let want = std.text.ascii_lower_str(typed.trim())
+    let out: Vec<str> = []
+    for step in 0..3 {
+        for h in heroes {
+            let label = std.text.ascii_lower_str(h.label)
+            if match step { 0 => label.starts_with(want), 1 => initials(label) == want, _ => label.contains(want) } { out.push(h.name.clone()) }
+        }
+        if !out.is_empty() { break }
+    }
+    out
+}
+
 /// Heroes whose initials are `typed`, then ones whose name starts with it, then ones that hold it
 /// anywhere, at most `limit`.
 pub fn find_heroes(typed: str, heroes: [Hero], limit: u64) -> Vec<u64> {

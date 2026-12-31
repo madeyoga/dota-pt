@@ -40,10 +40,10 @@ fn small_face(img: image.Image) -> Vec<u8> {
 /// is one for each.
 pub struct Sheet { wide: u64, high: u64, pixels: Vec<u8>, drawn: Vec<bool> }
 
-/// `order` names the portraits in `faces`.
-pub fn sheet_of(names: [str], order: [str], faces: [u8]) -> Sheet {
-    let rows = (names.len() + TILES - 1) / TILES
-    let (wide, high) = (TILES * (FACE_WIDE + TILE_GAP) - TILE_GAP, rows * (FACE_HIGH + TILE_GAP) - TILE_GAP)
+/// `order` names the portraits in `faces`. Each row has `columns` places.
+pub fn sheet_of(names: [str], order: [str], faces: [u8], columns: u64 = TILES) -> Sheet {
+    let rows = (names.len() + columns - 1) / columns
+    let (wide, high) = (columns * (FACE_WIDE + TILE_GAP) - TILE_GAP, rows * (FACE_HIGH + TILE_GAP) - TILE_GAP)
     let out = Sheet { wide, high, pixels: [0u8 for _i in 0..wide * high * 4], drawn: [] }
     for i in 0..names.len() {
         let from = if order.find_index({ n => n == names[i] }) is .Some(at) { at * FACE_BYTES } else { faces.len() }
@@ -52,7 +52,7 @@ pub fn sheet_of(names: [str], order: [str], faces: [u8]) -> Sheet {
         let there = whole && faces[from + (FACE_HIGH / 2 * FACE_WIDE + FACE_WIDE / 2) * 4 + 3] > 0
         out.drawn.push(there)
         if !there { continue }
-        let (left, top) = (i % TILES * (FACE_WIDE + TILE_GAP), i / TILES * (FACE_HIGH + TILE_GAP))
+        let (left, top) = (i % columns * (FACE_WIDE + TILE_GAP), i / columns * (FACE_HIGH + TILE_GAP))
         for row in 0..FACE_HIGH {
             for b in 0..FACE_WIDE * 4 { out.pixels[((top + row) * wide + left) * 4 + b] = faces[from + row * FACE_WIDE * 4 + b] }
         }

@@ -12,8 +12,10 @@ pub shareable extern service ScreenSys {
     fn place(mut into: [i32]) -> i32 = "dota_pt_screen_place"
     /// Puts the left and top of the mouse into `into`, in the same units. Returns 0 when unknown.
     fn mouse(mut into: [i32]) -> i32 = "dota_pt_screen_mouse"
-    /// Whether the player is in one of this app's own windows.
+    /// Which window the player is in: 2 for the overlay, 1 for another one of this app, or 0.
     fn ours() -> i32 = "dota_pt_screen_ours"
+    /// Gives the keyboard to the overlay, or with 0 back to Dota. Returns whether the overlay has it.
+    fn keys(on: i32) -> i32 = "dota_pt_screen_keys"
     /// Makes the overlay take clicks, or with 0 lets them through to the game again.
     fn clicks(on: i32) = "dota_pt_screen_clicks"
 }

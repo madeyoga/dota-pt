@@ -661,7 +661,7 @@ test "clicks in the grid add, move and remove picks" {
         let _b = d.act(.Click("lina", .Teammate), 0)
         assert d.side_of("zuus") == Option<Side>.Some(.Enemy) && d.side_of("lina") == Option<Side>.Some(.Teammate) && d.side_of("axe") is .None
         let .Some(help) = d.help() else { fail std.NotFound {} }
-        assert help.picks == "Against Zeus (mid). With Lina" && help.cards[0].name == "Axe" && help.cards[0].reasons == [("Weak vs", "Zeus"), ("Good with", "Lina")]
+        assert help.enemies.len() == ENEMIES && help.enemies[0] == Slot { name: "zuus", label: "Zeus", lane: "mid" } && help.enemies[1] == Slot {} && help.team[0] == Slot { name: "lina", label: "Lina" } && help.note.is_empty() && help.cards[0].name == "Axe" && help.cards[0].reasons == [("Weak vs", "Zeus"), ("Good with", "Lina")]
         // The other button moves it, the same one takes it out.
         let _c = d.act(.Click("zuus", .Teammate), 0)
         let _e = d.act(.Click("lina", .Teammate), 0)
@@ -679,6 +679,31 @@ test "clicks in the grid add, move and remove picks" {
         d.follow(Draft { picking: true, open: true, count: 1, mine: "axe" })
         let _f = d.act(.Click("axe", .Enemy), 0)
         assert d.side_of("axe") is .None
+    }
+}
+
+test "typing above the grid leaves the matching heroes on" {
+    let heroes = [Hero { id: 1, name: key.clone(), label: label.clone() } for (key, label) in [("pangolier", "Pangolier"), ("phantom_assassin", "Phantom Assassin"), ("antimage", "Anti-Mage"), ("ember_spirit", "Ember Spirit"), ("queenofpain", "Queen of Pain"), ("chen", "Chen")]]
+    // The start of a name comes first, and only without one the initials or a later part count.
+    assert heroes_for("Em", heroes) == ["ember_spirit"] && heroes_for("pa", heroes) == ["pangolier"] && heroes_for("P", heroes) == ["pangolier", "phantom_assassin"]
+    assert heroes_for("qop", heroes) == ["queenofpain"] && heroes_for("spirit ", heroes) == ["ember_spirit"] && heroes_for("xy", heroes).is_empty()
+    assert is_on(.None, "chen") && is_on(.Some(["chen"]), "chen") && !is_on(.Some([]), "chen")
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        let d = Desk { dir: "/d", usual: .Some(.Mid) }
+        write_whole("/d/heroes.json", std.json.encode(some_data()?))?
+        d.follow(Draft { picking: true, open: true, count: 1 })
+        let _a = d.act(.Grid(true), 0)
+        let _b = d.act(.TypeGrid("ze"), 0)
+        assert d.grid && d.grid_focus && d.grid_says(.Some(["zuus"])) == [("Enter", "adds Zeus as an enemy"), ("Shift+Enter", "as a teammate")]
+        // A pick empties the field for the next name.
+        let _c = d.act(.Click("zuus", .Enemy), 0)
+        assert d.grid_typed.is_empty() && d.grid_says(.Some(["zuus"])) == [("Zeus", "is picked already")]
+        // Escape empties the field first, and then closes the heroes.
+        let _e = d.act(.TypeGrid("li"), 0)
+        let _f = d.act(.LeaveGrid, 0)
+        assert d.grid && d.grid_typed.is_empty()
+        let _g = d.act(.LeaveGrid, 0)
+        assert !d.grid && !d.grid_focus
     }
 }
 
@@ -970,12 +995,12 @@ test "fills the board from the screen, also with the window closed" {
         let live = Draft { picking: true, open: true, count: 1, radiant: .Some(true) }
         d.follow(live)
         let .Some(empty) = d.help() else { fail std.NotFound {} }
-        assert !d.open && empty.title == "Your mid heroes (estimates)" && empty.picks == "No other picks yet" && empty.cards.map { c => c.name.clone() } == ["Lina"]
+        assert !d.open && empty.title == "Your mid heroes (estimates)" && empty.enemies == [Slot {} for _i in 0..ENEMIES] && !empty.note.is_empty() && empty.cards.map { c => c.name.clone() } == ["Lina"]
         live.seen = [Spotted { name: "zuus", left: false, x: 1200 }]
         d.follow(live)
         assert d.draft.map { p => p.name.clone() } == ["zuus"] && d.draft[0].side == Side.Enemy
         let .Some(help) = d.help() else { fail std.NotFound {} }
-        assert help.picks == "Against Zeus (mid)" && help.cards[0].reasons == [("Good vs", "Zeus")]
+        assert help.enemies[0].label == "Zeus" && help.team[0] == Slot {} && help.cards[0].reasons == [("Good vs", "Zeus")]
         // Another hero in the same place takes over, and one the player removed stays away.
         live.seen = [Spotted { name: "axe", left: false, x: 1200 }]
         d.follow(live)
